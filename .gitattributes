@@ -1,0 +1,5 @@
+# Keep LF line endings in the repo and working copy, whatever the machine's autocrlf setting.
+* text=auto eol=lf
+*.png binary
+# Vendored minified library: don't show line diffs
+public/lib/*.min.js -diff linguist-vendored

@@ -1,0 +1,56 @@
+// Tableau's own image of a worksheet, through PixelPrint's local helper (helper/server.mjs), which
+// calls Tableau Desktop's External Client API. An extension can't take a picture of a sheet by
+// itself; with the helper running next to Tableau Desktop 2026.3.1+, a visual Office can't edit
+// (a map, a density map, packed bubbles …) goes into the report exactly as Tableau draws it.
+// Without the helper (Tableau Cloud, an older Desktop, the helper not started) this returns
+// undefined and the report falls back to Tableau's redraw, PixelPrint's drawing or the table.
+
+const HELPER = 'http://localhost:4179';
+/** After the helper fails to answer, don't ask again for this long (each export would wait for it). */
+const RETRY_AFTER = 30_000;
+let downSince = 0;
+
+export interface SheetImage {
+  base64: string;
+  data: Uint8Array;
+  width: number; // px
+  height: number;
+}
+
+function warn(message: string): void {
+  console.warn(`[PixelPrint] ${message}`);
+}
+
+/** The worksheet as Tableau draws it, or undefined when the helper isn't running or can't get it. */
+export async function captureSheet(sheet: string): Promise<SheetImage | undefined> {
+  if (Date.now() - downSince < RETRY_AFTER) return undefined;
+  let response: Response;
+  try {
+    response = await fetch(`${HELPER}/api/sheet-image?sheet=${encodeURIComponent(sheet)}`, {
+      headers: { 'X-PixelPrint-Request': '1' },
+      signal: AbortSignal.timeout(180_000), // a scrolling sheet needs Tableau's whole-workbook export
+    });
+  } catch {
+    downSince = Date.now(); // not running (connection refused): fall back quietly
+    return undefined;
+  }
+  try {
+    const body = (await response.json()) as { png?: string; width?: number; height?: number; error?: string };
+    if (!response.ok || !body.png || !body.width || !body.height) {
+      warn(`Tableau's image of "${sheet}" isn't available: ${body.error ?? response.status}`);
+      return undefined;
+    }
+    const bin = atob(body.png);
+    const data = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+    return { base64: body.png, data, width: body.width, height: body.height };
+  } catch (err) {
+    warn(`Tableau's image of "${sheet}" couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+
+/** An SVG that shows the image (the previews and anything that expects the picture's SVG). */
+export function imageSvg(img: SheetImage): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${img.width}" height="${img.height}" viewBox="0 0 ${img.width} ${img.height}"><image width="${img.width}" height="${img.height}" href="data:image/png;base64,${img.base64}"/></svg>`;
+}

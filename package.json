@@ -1,0 +1,37 @@
+{
+  "name": "pixelprint",
+  "version": "0.0.1",
+  "description": "PixelPrint: paginated, print-ready exports from Tableau dashboards",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview --port 5173 --strictPort",
+    "build:mocktest": "vite build --mode mocktest --outDir .mock-build --emptyOutDir",
+    "preview:mocktest": "node scripts/serve-pages.mjs .mock-build 4173 /pixelprint/",
+    "point-to-host": "node scripts/point-to-host.mjs",
+    "typecheck": "tsc",
+    "sample-pdf": "vite build --ssr scripts/render-pdf-sample.ts --outDir .sample-build --emptyOutDir --logLevel warn && node .sample-build/render-pdf-sample.js",
+    "chart-matrix": "vite build --ssr scripts/render-pdf-sample.ts --outDir .sample-build --emptyOutDir --logLevel warn && node scripts/chart-matrix.mjs",
+    "helper": "node helper/server.mjs",
+    "cloud-test": "node scripts/cloud-view-image.mjs"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.1.0",
+    "@resvg/resvg-js": "2.6.2",
+    "@tableau/extensions-api-types": "^1.17.0",
+    "@xmldom/xmldom": "0.9.12",
+    "pdfjs-dist": "^6.5.438",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5"
+  },
+  "private": true,
+  "dependencies": {
+    "docx": "9.12.0",
+    "echarts": "6.1.0",
+    "exceljs": "^4.4.0",
+    "jszip": "3.10.2",
+    "pdfmake": "0.3.13",
+    "pptxgenjs": "4.0.1"
+  }
+}
