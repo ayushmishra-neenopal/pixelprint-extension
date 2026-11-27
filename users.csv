@@ -1,0 +1,5 @@
+# PixelPrint TESTING-ONLY login. Plain-text passwords: never put real passwords here.
+# One user per line. Lines starting with # are ignored.
+username,password,display_name
+admin,pixelprint-admin,Admin
+selva,pixelprint-test,Selva

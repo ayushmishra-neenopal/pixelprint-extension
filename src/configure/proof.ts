@@ -95,10 +95,18 @@ interface ProofPage {
 }
 
 let selected = ''; // page key, kept while the dialog is open
-let redraw: (() => void) | undefined;
-let observer: ResizeObserver | undefined;
+const redraws = new WeakMap<HTMLElement, () => void>(); // per preview area (the wizard shows the proof on several steps)
+const observed = new WeakSet<HTMLElement>();
 
-export function renderProof(desk: HTMLElement, nav: HTMLElement, request: ConfigureRequest, tpl: ReportTemplate): void {
+/** The page shown now: "cover", "contents" or "sheet:<worksheet name>". */
+export const proofSelection = (): string => selected;
+
+/**
+ * Draw the report's pages into `desk`, with a page list in `nav`. `opts.select` shows that page
+ * (e.g. "sheet:Sales"); `opts.onSelect` hears which page the user picked.
+ */
+export function renderProof(desk: HTMLElement, nav: HTMLElement, request: ConfigureRequest, tpl: ReportTemplate, opts: { select?: string; onSelect?: (key: string) => void } = {}): void {
+  if (opts.select) selected = opts.select;
   if (!request.samples) {
     nav.replaceChildren();
     desk.replaceChildren(emptyState('No sample rows to show', 'Open Configure from the extension panel inside Tableau to see your report here.'));
@@ -139,27 +147,28 @@ export function renderProof(desk: HTMLElement, nav: HTMLElement, request: Config
       selected = p.key;
       buttons.forEach((x, i) => x.setAttribute('aria-pressed', String(pages[i].key === selected)));
       draw();
+      opts.onSelect?.(p.key);
     });
     return b;
   });
   nav.replaceChildren(...buttons);
 
   const draw = () => {
-    const page = pages.find((p) => p.key === selected)!;
+    const page = pages.find((p) => p.key === selected) ?? pages[0];
     const avail = Math.max(200, desk.clientWidth - 40);
     const scale = Math.min(1.35, avail / W);
     desk.replaceChildren(paper(page, pages, ctx, theme, layout, scale, firstReportPage));
   };
-  redraw = draw;
+  redraws.set(desk, draw);
   draw();
-  if (!observer && 'ResizeObserver' in window) {
+  if (!observed.has(desk) && 'ResizeObserver' in window) {
+    observed.add(desk);
     let lastWidth = desk.clientWidth;
-    observer = new ResizeObserver(() => {
+    new ResizeObserver(() => {
       if (Math.abs(desk.clientWidth - lastWidth) < 8 || desk.clientWidth === 0) return;
       lastWidth = desk.clientWidth;
-      redraw?.();
-    });
-    observer.observe(desk);
+      redraws.get(desk)?.();
+    }).observe(desk);
   }
 }
 

@@ -34,7 +34,17 @@ import {
   type IssueLevel,
   type Orphan,
 } from '../report/compat';
-import type { ConfigureRequest, ConfigureResult } from './protocol';
+import type { ConfigureRequest, ConfigureResult, SavedRef } from './protocol';
+import '../app/app.css';
+import { adoptSession } from '../app/session';
+import { getReport, saveReport, type SavedReportSummary, type Schedule } from '../app/store';
+import { renderHome, renderJobs, renderSaved, type ScreenHooks } from '../app/screens';
+import { renderSchedule } from '../app/schedule';
+import { brandHtml } from '../app/login';
+import { FORMATS, type ReportFormat } from '../ui/panelChrome';
+import { icon } from '../ui/icons';
+import { reconcile } from '../report/compat';
+import { captureSheet } from '../tableau/viewImage';
 import { sampleRequest } from './sample';
 import { THEMES, type ReportThemeId } from '../report/theme';
 import { matchPreset, presetSettingsOf, REPORT_PRESETS, type PresetSettings, type ReportPresetId } from '../report/reportPresets';
@@ -59,7 +69,6 @@ const mockBridge = ((): MockBridge | null => {
 })();
 
 async function start(): Promise<void> {
-  document.getElementById('brand')!.prepend(iconEl('page'));
   if (mockBridge) {
     request = JSON.parse(mockBridge.payload) as ConfigureRequest;
     setStatus('Mock dashboard (development)', 'warn');
@@ -76,13 +85,14 @@ async function start(): Promise<void> {
     }
   }
   template = structuredClone(request.template);
-  applyBrand(template.branding.color); // 6d: this window wears the report's colour
+  adoptSession(request.session); // the panel's login: calls to the local store carry it
+  applyBrand(template.branding.color); // 6d: the report previews wear the report's colour
   render();
   renderThemes();
   renderPresets();
-  setupTabs();
-  // 6g: Help panel for the open tab, "?" on busy sections, "Start here" for a never-saved report
-  setupHelp({ firstUse: !request.template.revision, showTab: (t) => showTab(t) });
+  setupApp();
+  // 6g: Help panel for the open screen and "?" on busy sections (the wizard replaces "Start here")
+  setupHelp({ firstUse: false, showTab: (t) => show(t === 'proof' ? 'preview' : t === 'sheets' ? 'build' : 'setup') });
   // 6f: any edit may make the settings match a preset, or stop matching one
   document.addEventListener('change', updatePresetState);
   input('brand-color').addEventListener('input', () => applyBrand(input('brand-color').value.toUpperCase()));
@@ -103,7 +113,7 @@ async function start(): Promise<void> {
     input('watermark').focus();
   });
   document.getElementById('save')!.addEventListener('click', save);
-  document.getElementById('cancel')!.addEventListener('click', () => close({ action: 'cancel' }));
+  document.getElementById('cancel')!.addEventListener('click', () => close({ action: 'cancel', saved: savedRef }));
 }
 
 // ---------- rendering ----------
@@ -226,52 +236,279 @@ function fixSelect(o: Orphan): HTMLSelectElement {
   return select;
 }
 
-const expanded = new Set<string>(); // sheets whose column editor is open
-
+/** The sheets changed (included, order, a setting that reshapes an editor): redraw what shows them. */
 function renderSheets(): void {
-  const types = new Map(request.inventory.sheets.map((s) => [s.name, new Map(s.columns.map((c) => [c.name, c.dataType]))]));
-  const table = document.getElementById('sheets')!;
-  table.replaceChildren(header(['', 'Include', 'Worksheet', 'Title in report', 'Columns', 'Order'], { Columns: 'columns' }));
-  template.sheets.forEach((s, i) => {
-    const tr = document.createElement('tr');
-    tr.dataset.dragGroup = 'sheets';
-    const include = checkbox(s.include, (v) => (s.include = v));
-    const name = Object.assign(document.createElement('td'), { textContent: s.name });
-    const title = text(s.title, s.name, (v) => (s.title = v));
-    const shown = s.columns.filter((c) => c.show).length;
-    const hasChart = !!s.chart && s.chart.placement !== 'none';
-    const toggle = Object.assign(document.createElement('button'), {
-      type: 'button',
-      className: 'small',
-      textContent: `${expanded.has(s.name) ? '▾' : '▸'} ${shown}/${s.columns.length}${hasChart ? ' · chart' : ''}`,
-      title: 'Show, rename, reorder and format this sheet’s columns; add a chart',
-      disabled: s.columns.length === 0,
-    });
-    toggle.addEventListener('click', () => {
-      if (expanded.has(s.name)) expanded.delete(s.name);
-      else expanded.add(s.name);
-      renderSheets();
-    });
-    const order = document.createElement('td');
-    order.append(
-      moveButton('▲', i === 0, () => move(i, -1)),
-      moveButton('▼', i === template.sheets.length - 1, () => move(i, 1)),
-    );
-    const handle = dragHandle('sheets', i, (from, to) => {
-      moveItem(template.sheets, from, to);
-      renderSheets();
-    });
-    tr.append(handle, cell(include), name, cell(title), cell(toggle), order);
-    table.appendChild(tr);
+  renderVisualList();
+  renderBuild();
+  scheduleProof();
+}
 
-    if (expanded.has(s.name)) {
-      const detail = document.createElement('tr');
-      const td = Object.assign(document.createElement('td'), { colSpan: 6, className: 'columns-cell' });
-      td.appendChild(columnEditor(s, types.get(s.name) ?? new Map()));
-      detail.appendChild(td);
-      table.appendChild(detail);
+const typesOf = () => new Map(request.inventory.sheets.map((s) => [s.name, new Map(s.columns.map((c) => [c.name, c.dataType]))]));
+
+// ---------- step 1: Select visuals ----------
+
+type VisualFilter = 'all' | 'selected' | 'unselected';
+let visualFilter: VisualFilter = 'all';
+const thumbs = new Map<string, string>(); // sheet → data: URL of Tableau's image (helper), '' when there's none
+let thumbQueue: Promise<void> = Promise.resolve();
+
+/** What the sheet's Tableau visual is, from its design (mark type, shelves), for the list. */
+function visualKind(name: string): { label: string; icon: Parameters<typeof icon>[0] } {
+  const spec = request.specs?.[name];
+  if (!spec) return { label: 'Worksheet', icon: 'table' };
+  const marks = spec.marks.map((m) => m.type.toLowerCase());
+  const shelves = [...spec.rows, ...spec.columns];
+  const continuous = shelves.some((f) => f.continuous && f.role === 'measure');
+  if (marks.some((m) => m === 'map' || m === 'polygon' || m === 'density') || shelves.some((f) => /latitude|longitude/i.test(f.name))) return { label: 'Map', icon: 'map' };
+  if (marks.includes('pie')) return { label: 'Pie chart', icon: 'pie' };
+  if (marks.includes('line')) return { label: 'Line chart', icon: 'scatter' };
+  if (marks.includes('area')) return { label: 'Area chart', icon: 'scatter' };
+  if (marks.includes('circle') || marks.includes('shape')) return { label: continuous ? 'Scatter / circles' : 'Circle view', icon: 'scatter' };
+  if (marks.includes('square') && !continuous) return { label: shelves.length ? 'Highlight table' : 'Treemap', icon: 'grid' };
+  if (marks.includes('text') || (!continuous && shelves.length)) return { label: 'Text table', icon: 'table' };
+  if (marks.includes('bar') || continuous) return { label: 'Bar chart', icon: 'bars' };
+  return { label: 'Worksheet', icon: 'table' };
+}
+
+/** How the sheet goes into PowerPoint, Word and Excel: an editable chart/table, or a picture. */
+function officeKind(s: SheetSetting): 'editable' | 'image' {
+  const c = s.chart;
+  if (!c || c.placement === 'none' || c.source !== 'tableau') return 'editable';
+  const types = typesOf().get(s.name) ?? new Map();
+  const what = describeTableauVisual(request.specs?.[s.name], s.columns.map((col) => ({ name: col.name, id: col.id, dataType: types.get(col.name) ?? col.dataType ?? 'string' })), request.chartSamples?.[s.name] ?? request.samples?.[s.name]);
+  return /^Editable/.test(what) ? 'editable' : 'image';
+}
+
+/** A newly ticked sheet without a chart: its own Tableau visual (editable when Office can, else Tableau's image). */
+function tableauVisualChart(): ChartSetting {
+  return { placement: 'only', source: 'tableau', type: 'column', series: [], grain: 'none', height: 'M', title: '', legend: true, labels: false };
+}
+
+function renderVisualList(): void {
+  const table = document.getElementById('visual-list');
+  if (!table) return;
+  const query = (document.getElementById('visual-search') as HTMLInputElement).value.trim().toLowerCase();
+  const n = template.sheets.length;
+  const picked = template.sheets.filter((s) => s.include).length;
+  // left: filter
+  const nav = document.getElementById('visual-filter')!;
+  const option = (id: VisualFilter, ic: Parameters<typeof icon>[0], label: string) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', innerHTML: `${icon(ic)}<span>${label}</span>` });
+    b.setAttribute('aria-pressed', String(visualFilter === id));
+    b.addEventListener('click', () => {
+      visualFilter = id;
+      renderVisualList();
+    });
+    return b;
+  };
+  nav.replaceChildren(option('all', 'grid', `All worksheets (${n})`), option('selected', 'check', `Selected (${picked})`), option('unselected', 'layers', `Not selected (${n - picked})`));
+  document.getElementById('visual-count')!.textContent = `${picked} selected`;
+
+  table.replaceChildren(header(['', 'Preview', 'Name', 'Type', 'In PowerPoint, Word, Excel']));
+  const shown = template.sheets.filter((s) => (visualFilter === 'all' || (visualFilter === 'selected') === s.include) && (!query || s.name.toLowerCase().includes(query) || s.title.toLowerCase().includes(query)));
+  for (const s of shown) {
+    const tr = document.createElement('tr');
+    if (s.include) tr.className = 'selected';
+    const box = checkbox(s.include, (v) => {
+      s.include = v;
+      if (v && !s.chart) s.chart = tableauVisualChart();
+      renderSheets();
+    });
+    box.setAttribute('aria-label', `Include ${s.name}`);
+    const thumb = Object.assign(document.createElement('div'), { className: 'thumb' });
+    const kind = visualKind(s.name);
+    const shot = thumbs.get(s.name);
+    if (shot) thumb.innerHTML = `<img alt="" src="${shot}" />`;
+    else {
+      thumb.innerHTML = icon(kind.icon);
+      if (shot === undefined) queueThumb(s.name);
     }
+    const name = document.createElement('td');
+    name.append(Object.assign(document.createElement('b'), { textContent: s.title.trim() || s.name }));
+    if (s.title.trim() && s.title.trim() !== s.name) name.append(Object.assign(document.createElement('div'), { className: 'hint', textContent: s.name }));
+    const type = Object.assign(document.createElement('span'), { className: 'badge', innerHTML: `${icon(kind.icon)}<span>${kind.label}</span>` });
+    const office = officeKind(s);
+    const chart = s.chart && s.chart.placement !== 'none';
+    const out = Object.assign(document.createElement('span'), {
+      className: `badge ${office}`,
+      textContent: !s.include ? '—' : office === 'image' ? 'Tableau image' : chart && s.chart?.source === 'tableau' ? 'Editable (Tableau visual)' : chart ? 'Editable chart + table' : 'Editable table',
+    });
+    if (!s.include) out.className = 'badge muted';
+    tr.append(cell(box), cell(thumb), name, cell(type), cell(out));
+    tr.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('input,button,a')) return;
+      box.click();
+    });
+    tr.style.cursor = 'pointer';
+    table.appendChild(tr);
+  }
+  if (!shown.length) {
+    const tr = document.createElement('tr');
+    tr.appendChild(Object.assign(document.createElement('td'), { colSpan: 5, className: 'pp-empty', textContent: query ? 'No worksheet matches your search.' : 'Nothing here.' }));
+    table.appendChild(tr);
+  }
+}
+
+/** Tableau's own image of a sheet as its thumbnail, one at a time (PixelPrint's helper; skipped without it). */
+function queueThumb(name: string): void {
+  thumbs.set(name, '');
+  thumbQueue = thumbQueue.then(async () => {
+    const shot = await captureSheet(name).catch(() => undefined);
+    if (!shot) return;
+    thumbs.set(name, `data:image/png;base64,${shot.base64}`);
+    renderVisualList();
   });
+}
+
+// ---------- step 3: Build report ----------
+
+let selectedSheet = ''; // the visual open in the Edit Visual panel
+type EditTab = 'format' | 'data' | 'export';
+let editTab: EditTab = 'format';
+
+function renderBuild(): void {
+  const list = document.getElementById('build-order');
+  if (!list) return;
+  const included = template.sheets.filter((s) => s.include);
+  if (!included.some((s) => s.name === selectedSheet)) selectedSheet = included[0]?.name ?? '';
+  list.replaceChildren();
+  included.forEach((s) => {
+    const li = document.createElement('li');
+    li.dataset.sheet = s.name;
+    if (s.name === selectedSheet) li.className = 'active';
+    const kind = visualKind(s.name);
+    li.append(
+      Object.assign(document.createElement('span'), { className: 'grip', textContent: '⠿', title: 'Drag to reorder' }),
+      Object.assign(document.createElement('span'), { className: 'kind', innerHTML: icon(kind.icon) }),
+      Object.assign(document.createElement('span'), { className: 'name', textContent: s.title.trim() || s.name, title: s.name }),
+    );
+    li.addEventListener('click', () => {
+      selectedSheet = s.name;
+      renderBuild();
+      drawBuildProof();
+    });
+    orderDrag(li, list);
+    list.appendChild(li);
+  });
+  if (!included.length) list.appendChild(Object.assign(document.createElement('li'), { className: 'hint', textContent: 'No visuals selected: go back to step 1.' }));
+  renderEditPanel();
+}
+
+/** Drag a visual up or down the Build list; the report's order is template.sheets. */
+function orderDrag(li: HTMLLIElement, list: HTMLElement): void {
+  const grip = li.querySelector<HTMLElement>('.grip')!;
+  grip.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    const items = () => [...list.querySelectorAll<HTMLLIElement>('li[data-sheet]')];
+    const from = items().indexOf(li);
+    let to = from;
+    li.classList.add('dragging');
+    grip.setPointerCapture(down.pointerId);
+    const mark = (e: PointerEvent) => {
+      const all = items();
+      all.forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+      let slot = all.findIndex((x) => e.clientY < x.getBoundingClientRect().top + x.offsetHeight / 2);
+      if (slot === -1) slot = all.length;
+      if (slot < all.length) all[slot].classList.add('drop-before');
+      else all[all.length - 1]?.classList.add('drop-after');
+      to = slot > from ? slot - 1 : slot;
+    };
+    const end = (commit: boolean) => {
+      grip.removeEventListener('pointermove', mark);
+      items().forEach((x) => x.classList.remove('drop-before', 'drop-after', 'dragging'));
+      if (!commit || to === from) return;
+      // move among the included sheets, keeping the others where they are
+      const included = template.sheets.filter((s) => s.include);
+      const moved = included[from];
+      const target = included[to];
+      const a = template.sheets.indexOf(moved);
+      const b = template.sheets.indexOf(target);
+      moveItem(template.sheets, a, b);
+      renderSheets();
+    };
+    grip.addEventListener('pointermove', mark);
+    grip.addEventListener('pointerup', () => end(true), { once: true });
+    grip.addEventListener('pointercancel', () => end(false), { once: true });
+  });
+}
+
+function renderEditPanel(): void {
+  const panel = document.getElementById('edit-panel');
+  if (!panel) return;
+  const scroll = panel.querySelector('.edit-body')?.scrollTop ?? 0;
+  const s = template.sheets.find((x) => x.name === selectedSheet);
+  panel.replaceChildren();
+  const head = Object.assign(document.createElement('div'), { className: 'edit-head' });
+  head.appendChild(Object.assign(document.createElement('h2'), { textContent: 'Edit visual' }));
+  if (!s) {
+    head.appendChild(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Pick a visual on the left.' }));
+    panel.appendChild(head);
+    return;
+  }
+  const kind = visualKind(s.name);
+  head.appendChild(Object.assign(document.createElement('div'), { className: 'edit-visual-name', innerHTML: `${icon(kind.icon)}<span></span>` }));
+  head.querySelector('.edit-visual-name span')!.textContent = s.title.trim() || s.name;
+  const tabs = Object.assign(document.createElement('div'), { className: 'edit-tabs' });
+  tabs.setAttribute('role', 'tablist');
+  for (const [id, label] of [['format', 'Format'], ['data', 'Data'], ['export', 'Export']] as Array<[EditTab, string]>) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(editTab === id));
+    b.addEventListener('click', () => {
+      editTab = id;
+      renderEditPanel();
+    });
+    tabs.appendChild(b);
+  }
+  head.appendChild(tabs);
+  const body = Object.assign(document.createElement('div'), { className: 'edit-body' });
+  const types = typesOf().get(s.name) ?? new Map<string, string>();
+  if (editTab === 'format') {
+    const title = text(s.title, s.name, (v) => {
+      s.title = v;
+      head.querySelector('.edit-visual-name span')!.textContent = v.trim() || s.name;
+      const li = document.querySelector(`#build-order li[data-sheet="${CSS.escape(s.name)}"] .name`);
+      if (li) li.textContent = v.trim() || s.name;
+    });
+    const field = Object.assign(document.createElement('label'), { className: 'pp-field' });
+    field.append(Object.assign(document.createElement('span'), { textContent: 'Title in report' }), title);
+    body.append(field, Object.assign(document.createElement('span'), { className: 'pp-label', textContent: 'Visual' }), chartEditor(s, types));
+  } else if (editTab === 'data') {
+    if (s.columns.length === 0) body.appendChild(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'This sheet sends no columns.' }));
+    else body.append(Object.assign(document.createElement('span'), { className: 'pp-label', textContent: 'Layout' }), layoutEditor(s), Object.assign(document.createElement('span'), { className: 'pp-label', textContent: 'Columns' }), columnsTable(s, types));
+  } else {
+    body.appendChild(exportExplain(s));
+  }
+  panel.append(head, body);
+  body.scrollTop = scroll;
+}
+
+/** What each format gets for this visual. */
+function exportExplain(s: SheetSetting): HTMLElement {
+  const box = Object.assign(document.createElement('div'), { className: 'export-explain' });
+  const c = s.chart && s.chart.placement !== 'none' ? s.chart : undefined;
+  const office = officeKind(s);
+  const table = !c || c.placement !== 'only';
+  const visual = !c ? '' : c.source === 'tableau' ? (office === 'image' ? "Tableau's image of the sheet" : 'editable chart or table rebuilt from the sheet') : 'editable chart (PixelPrint)';
+  const what = (fmt: string) => [visual, table ? 'editable table' : ''].filter(Boolean).join(' + ') || fmt;
+  const rows: Array<[string, string, 'editable' | 'image']> = [
+    ['PowerPoint', what(''), office],
+    ['Word', what(''), office],
+    ['Excel', `${what('')}${table ? ' (real numbers)' : ''}`, office],
+    ['PDF', [c ? (c.source === 'tableau' ? "the sheet's visual" : 'chart') : '', table ? 'table' : ''].filter(Boolean).join(' + '), 'editable'],
+  ];
+  for (const [fmt, text, kind] of rows) {
+    const row = Object.assign(document.createElement('div'), { className: 'row' });
+    row.append(Object.assign(document.createElement('b'), { textContent: fmt }), Object.assign(document.createElement('span'), { textContent: text, style: 'flex:1' }));
+    if (fmt !== 'PDF') row.append(Object.assign(document.createElement('span'), { className: `badge ${kind}`, textContent: kind === 'image' ? 'Image' : 'Editable' }));
+    box.appendChild(row);
+  }
+  if (c?.source === 'tableau') {
+    const types = typesOf().get(s.name) ?? new Map();
+    box.appendChild(Object.assign(document.createElement('p'), { className: 'pp-help', textContent: describeTableauVisual(request.specs?.[s.name], s.columns.map((col) => ({ name: col.name, id: col.id, dataType: types.get(col.name) ?? col.dataType ?? 'string' })), request.chartSamples?.[s.name] ?? request.samples?.[s.name]) }));
+  }
+  return box;
 }
 
 const TOTAL_CHOICES: Array<[TotalKind, string]> = [
@@ -289,6 +526,12 @@ const TOTAL_CHOICES: Array<[TotalKind, string]> = [
  */
 function columnEditor(s: SheetSetting, types: Map<string, string>): HTMLElement {
   const wrap = document.createElement('div');
+  wrap.append(layoutEditor(s), chartEditor(s, types), columnsTable(s, types));
+  return wrap;
+}
+
+/** The sheet's layout: Table (with grouping page breaks and a grand total) or Form (label/value blocks). */
+function layoutEditor(s: SheetSetting): HTMLElement {
   const grouped = s.columns.some((c) => c.group);
   const options = Object.assign(document.createElement('div'), { className: 'layout-options' });
   const form = s.layout === 'form';
@@ -333,9 +576,13 @@ function columnEditor(s: SheetSetting, types: Map<string, string>): HTMLElement 
       labelled(grand, 'Grand total row', 'Shown when at least one column has a total'),
     );
   }
-  wrap.appendChild(options);
-  wrap.appendChild(chartEditor(s, types)); // 5c
+  return options;
+}
 
+/** Per-column settings: show, label, format, symbol, group, total, rules, order. */
+function columnsTable(s: SheetSetting, types: Map<string, string>): HTMLElement {
+  const form = s.layout === 'form';
+  const wrap = Object.assign(document.createElement('div'), { className: 'table-scroll' });
   const t = document.createElement('table');
   t.className = 'grid-table nested';
   wrap.appendChild(t);
@@ -891,43 +1138,368 @@ function move(index: number, delta: number): void {
   renderSheets();
 }
 
-// ---------- tabs (6b) ----------
+// ---------- the PixelPrint window: screens and the wizard (UI redesign) ----------
 
-const TAB_IDS = ['report', 'branding', 'sheets', 'fields', 'proof'] as const;
-type TabId = (typeof TAB_IDS)[number];
+const STEPS = ['visuals', 'setup', 'build', 'preview', 'schedule'] as const;
+type Step = (typeof STEPS)[number];
+type Screen = 'home' | 'saved' | 'jobs' | Step;
+const STEP_NAMES: Record<Step, string> = { visuals: 'Select visuals', setup: 'Report setup', build: 'Build report', preview: 'Preview & export', schedule: 'Schedule' };
+/** The Help panel's entries per screen (src/configure/help.ts, written for the old tabs). */
+const HELP_FOR: Record<Screen, Parameters<typeof helpForTab>[0]> = { home: 'report', saved: 'report', jobs: 'report', visuals: 'sheets', setup: 'report', build: 'sheets', preview: 'proof', schedule: 'report' };
 
-/** Tabs with the ARIA tab pattern: click, or ←/→/Home/End on the tab strip. */
-function setupTabs(): void {
-  const tabs = TAB_IDS.map((id) => document.getElementById(`tab-${id}`) as HTMLButtonElement);
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => showTab(TAB_IDS[i]));
-    tab.addEventListener('keydown', (e) => {
-      const next = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : null;
-      if (next === null) return;
-      e.preventDefault();
-      const j = (next + tabs.length) % tabs.length;
-      showTab(TAB_IDS[j]);
-      tabs[j].focus();
-    });
+let screen: Screen = 'home';
+let savedRef: SavedRef | undefined;
+let formats: ReportFormat[] = ['pdf', 'pptx', 'xlsx'];
+let editingSchedule: Schedule | undefined;
+let scheduleFor: { name: string; id?: string; formats?: ReportFormat[] } | undefined;
+/** Authors create, edit and schedule; viewers open saved reports and export them (as before the redesign). */
+const authoring = () => request.authoring ?? true;
+const FORMAT_ORDER: ReportFormat[] = ['pdf', 'pptx', 'xlsx', 'docx', 'csv'];
+
+function setupApp(): void {
+  document.getElementById('app-home')!.innerHTML = brandHtml();
+  document.getElementById('app-home')!.addEventListener('click', (e) => {
+    e.preventDefault();
+    show('home');
+  });
+  const user = request.session?.user;
+  const userBox = document.getElementById('app-user')!;
+  if (user) {
+    userBox.innerHTML = `<span class="avatar">${(user.name[0] ?? '?').toUpperCase()}</span><span></span>`;
+    userBox.querySelector('span:last-child')!.textContent = user.name;
+  }
+  const closeBtn = document.getElementById('app-close') as HTMLButtonElement;
+  closeBtn.innerHTML = icon('close');
+  closeBtn.addEventListener('click', () => close({ action: 'cancel', saved: savedRef }));
+  window.addEventListener('hashchange', () => {
+    const h = location.hash.slice(1) as Screen;
+    if (h && h !== screen && (['home', 'saved', 'jobs', ...STEPS] as string[]).includes(h)) show(h);
+  });
+  document.getElementById('search-icon')!.innerHTML = icon('search');
+  document.getElementById('visual-search')!.addEventListener('input', () => renderVisualList());
+  document.getElementById('select-all')!.addEventListener('click', () => {
+    for (const s of template.sheets) {
+      s.include = true;
+      if (!s.chart) s.chart = tableauVisualChart();
+    }
+    renderSheets();
+  });
+  document.getElementById('select-none')!.addEventListener('click', () => {
+    for (const s of template.sheets) s.include = false;
+    renderSheets();
+  });
+  document.getElementById('back')!.addEventListener('click', () => step(-1));
+  document.getElementById('next')!.addEventListener('click', () => step(1));
+  document.getElementById('save-report')!.addEventListener('click', () => void saveToFolder());
+  document.getElementById('save-report-2')!.addEventListener('click', () => void saveToFolder());
+  document.getElementById('export-now')!.addEventListener('click', exportNow);
+  setupOrientation();
+  setupFormats();
+  // any edit in the wizard redraws its preview (debounced)
+  document.getElementById('form')!.addEventListener('input', scheduleProof);
+  document.getElementById('form')!.addEventListener('change', scheduleProof);
+  document.getElementById('setup-prev')!.addEventListener('click', () => pageStep(-1));
+  document.getElementById('setup-next')!.addEventListener('click', () => pageStep(1));
+  savedRef = request.saved;
+  formats = template.formats?.length ? [...template.formats] : formats;
+  syncFormats();
+  renderStepper();
+  const route = request.route ?? 'create';
+  show(route === 'create' ? 'visuals' : route === 'schedule' ? 'schedule' : route);
+}
+
+function renderStepper(): void {
+  const nav = document.getElementById('stepper')!;
+  nav.replaceChildren();
+  const at = STEPS.indexOf(screen as Step);
+  STEPS.forEach((id, i) => {
+    if (i > 0) nav.appendChild(Object.assign(document.createElement('span'), { className: `step-line${i <= at ? ' done' : ''}` }));
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: `step${i < at ? ' done' : ''}` });
+    b.innerHTML = `<span class="num">${i < at ? icon('check') : i + 1}</span><span></span>`;
+    b.querySelector('span:last-child')!.textContent = STEP_NAMES[id];
+    if (i === at) b.setAttribute('aria-current', 'step');
+    b.addEventListener('click', () => show(id));
+    nav.appendChild(b);
   });
 }
 
-function showTab(id: TabId): void {
-  for (const t of TAB_IDS) {
-    const tab = document.getElementById(`tab-${t}`)!;
-    const on = t === id;
-    tab.setAttribute('aria-selected', String(on));
-    tab.tabIndex = on ? 0 : -1;
-    document.getElementById(`panel-${t}`)!.hidden = !on;
+/** Open a screen (Home, Saved reports, Scheduled jobs) or a wizard step. */
+function show(next: Screen): void {
+  if (!authoring() && next !== 'home' && next !== 'saved') next = 'home';
+  if ((STEPS as readonly string[]).includes(next) && next !== 'visuals' && next !== 'schedule' && !template.sheets.some((s) => s.include)) {
+    setStatus('Select at least one visual first', 'warn');
+    next = 'visuals';
   }
-  if (id === 'proof') renderProofNow();
-  helpForTab(id); // an open Help panel follows the tab
-  window.scrollTo({ top: 0 });
+  screen = next;
+  if (location.hash.slice(1) !== next) history.replaceState(null, '', `#${next}`);
+  for (const id of ['home', 'saved', 'jobs']) document.getElementById(`screen-${id}`)!.hidden = id !== next;
+  for (const id of STEPS) document.getElementById(`step-${id}`)!.hidden = id !== next;
+  const inWizard = (STEPS as readonly string[]).includes(next);
+  document.getElementById('stepper')!.hidden = !inWizard;
+  const actions = document.getElementById('app-actions')!;
+  actions.hidden = !inWizard || next === 'schedule';
+  document.getElementById('app-crumb')!.textContent = next === 'home' ? 'Home' : next === 'saved' ? 'Saved reports' : next === 'jobs' ? 'Scheduled jobs' : savedRef ? `${savedRef.name} · ${STEP_NAMES[next as Step]}` : `Create report · ${STEP_NAMES[next as Step]}`;
+  if (inWizard) {
+    renderStepper();
+    const i = STEPS.indexOf(next as Step);
+    const back = document.getElementById('back') as HTMLButtonElement;
+    back.innerHTML = `${icon('arrowLeft')}<span>${i === 0 ? 'Home' : 'Back'}</span>`;
+    const fwd = document.getElementById('next') as HTMLButtonElement;
+    fwd.innerHTML = `<span>${next === 'preview' ? 'Schedule' : 'Next'}</span>${icon('arrowRight')}`;
+    document.getElementById('save-report')!.innerHTML = `${icon('layers')}<span>${savedRef ? 'Save report' : 'Save report…'}</span>`;
+  }
+  (document.getElementById('app-main') as HTMLElement).scrollTop = 0;
+  helpForTab(HELP_FOR[next]);
+  const hooks = screenHooks();
+  if (next === 'home') void renderHome(document.getElementById('screen-home')!, hooks);
+  else if (next === 'saved') void renderSaved(document.getElementById('screen-saved')!, hooks);
+  else if (next === 'jobs') void renderJobs(document.getElementById('screen-jobs')!, hooks);
+  else if (next === 'visuals') renderVisualList();
+  else if (next === 'build') renderBuild();
+  else if (next === 'schedule') openSchedule();
+  drawProofs();
 }
 
-/** 6b: draw the Proof from the form as it is now (unsaved edits included). */
-function renderProofNow(): void {
-  renderProof(document.getElementById('proof-desk')!, document.getElementById('proof-pages')!, request, readForm(structuredClone(template)));
+function step(delta: number): void {
+  const i = STEPS.indexOf(screen as Step);
+  if (i < 0) return;
+  if (delta < 0 && i === 0) return show('home');
+  if (delta > 0 && screen === 'visuals' && !template.sheets.some((s) => s.include)) {
+    setStatus('Select at least one visual to continue', 'error');
+    return;
+  }
+  show(STEPS[Math.min(STEPS.length - 1, Math.max(0, i + delta))]);
+}
+
+function screenHooks(): ScreenHooks {
+  return {
+    authoring: authoring(),
+    user: request.session?.user,
+    dashboard: request.inventory.dashboard,
+    currentId: savedRef?.id,
+    onCreate: () => {
+      if (savedRef) startNewReport();
+      show('visuals');
+    },
+    onOpen: (id) => void openSaved(id),
+    onExport: (id, f) => void exportSaved(id, f),
+    onSchedule: (r?: SavedReportSummary) => {
+      editingSchedule = undefined;
+      scheduleFor = r ? { name: r.name, id: r.id, formats: r.formats } : undefined;
+      show('schedule');
+    },
+    onEditSchedule: (s) => {
+      editingSchedule = s;
+      scheduleFor = { name: s.name, id: s.reportId, formats: s.formats };
+      show('schedule');
+    },
+  };
+}
+
+/** "Create report" from a saved report: start from the dashboard's current settings again, unlinked. */
+function startNewReport(): void {
+  savedRef = undefined;
+  template = structuredClone(request.template);
+  reloadForm();
+}
+
+/** Fill every field from `template` again (a saved report was opened, or a new report started). */
+function reloadForm(): void {
+  render();
+  renderThemes();
+  renderPresets();
+  formats = template.formats?.length ? [...template.formats] : ['pdf', 'pptx', 'xlsx'];
+  syncFormats();
+  syncOrientation();
+  applyBrand(template.branding.color);
+}
+
+async function openSaved(id: string): Promise<void> {
+  setStatus('Opening the saved report…', 'busy');
+  try {
+    const saved = await getReport(id);
+    const { template: t, report } = reconcile(saved.template, request.inventory);
+    template = t;
+    fixReport = report;
+    fixes.clear();
+    savedRef = { id: saved.id, name: saved.name };
+    reloadForm();
+    setStatus(`Opened "${saved.name}"`, 'ok');
+    show('visuals');
+  } catch (err) {
+    setStatus(`Couldn't open it: ${errorText(err)}`, 'error');
+  }
+}
+
+/** Export a saved report: its settings go to the panel, which exports them with every row. */
+async function exportSaved(id: string, f: ReportFormat[]): Promise<void> {
+  setStatus('Opening the saved report…', 'busy');
+  try {
+    const saved = await getReport(id);
+    const { template: t } = reconcile(saved.template, request.inventory);
+    if (!t.sheets.some((s) => s.include)) {
+      setStatus('None of its visuals are on this dashboard', 'error');
+      return;
+    }
+    rememberSplitColors(t);
+    close({ action: 'save', template: t, saved: { id: saved.id, name: saved.name }, export: f });
+  } catch (err) {
+    setStatus(`Couldn't export it: ${errorText(err)}`, 'error');
+  }
+}
+
+/** Keep the report (its settings) in the project folder, under a name. */
+async function saveToFolder(): Promise<boolean> {
+  const t = readForm(structuredClone(template));
+  if (!t.sheets.some((s) => s.include)) {
+    show('visuals');
+    setStatus('Select at least one visual first', 'error');
+    return false;
+  }
+  let name = savedRef?.name ?? (t.title || request.inventory.dashboard);
+  if (!savedRef) {
+    const answer = window.prompt('Save the report as:', name);
+    if (answer === null) return false;
+    name = answer.trim() || name;
+  }
+  rememberSplitColors(t);
+  setStatus('Saving the report…', 'busy');
+  try {
+    const { id } = await saveReport({ id: savedRef?.id, name, dashboard: request.inventory.dashboard, formats, template: t });
+    savedRef = { id, name };
+    show(screen);
+    syncFormats(); // the buttons now name the saved report
+    setStatus(`Saved "${name}" in the project folder`, 'ok');
+    return true;
+  } catch (err) {
+    setStatus(`Not saved: ${errorText(err)}`, 'error');
+    return false;
+  }
+}
+
+/** Step 4's Export: save the settings, close, and let the panel export every chosen format (all rows). */
+function exportNow(): void {
+  readForm(template);
+  if (!template.sheets.some((s) => s.include)) return show('visuals');
+  if (!formats.length) {
+    setStatus('Pick at least one format', 'error');
+    return;
+  }
+  rememberSplitColors(template);
+  close({ action: 'save', template, saved: savedRef, export: formats.filter((f) => FORMAT_ORDER.includes(f)) });
+}
+
+function openSchedule(): void {
+  const host = document.getElementById('step-schedule')!;
+  const name = scheduleFor?.name ?? savedRef?.name ?? (input('title').value.trim() || request.inventory.dashboard);
+  renderSchedule(host, {
+    name,
+    dashboard: request.inventory.dashboard,
+    formats: scheduleFor?.formats ?? formats,
+    reportId: scheduleFor?.id ?? savedRef?.id,
+    existing: editingSchedule,
+    onSaved: (s) => {
+      editingSchedule = s;
+      setStatus(s.status === 'active' ? 'Schedule activated (saved; delivery isn’t connected yet)' : 'Schedule saved', 'ok');
+    },
+    onBack: () => (scheduleFor && !savedRef ? show('jobs') : show('preview')),
+  });
+}
+
+// ---- report setup: orientation buttons, output formats, page preview ----
+
+function setupOrientation(): void {
+  const host = document.getElementById('orientation-pick')!;
+  const sel = document.getElementById('orientation') as HTMLSelectElement;
+  for (const [v, label, ic] of [['portrait', 'Portrait', 'page'], ['landscape', 'Landscape', 'slides'], ['auto', 'Auto', 'refresh']] as const) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', innerHTML: `${icon(ic)}<span>${label}</span>` });
+    b.dataset.value = v;
+    b.title = v === 'auto' ? 'Landscape when a sheet has more than 6 columns' : '';
+    b.addEventListener('click', () => {
+      sel.value = v;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      syncOrientation();
+    });
+    host.appendChild(b);
+  }
+  sel.addEventListener('change', syncOrientation);
+  syncOrientation();
+}
+
+function syncOrientation(): void {
+  const value = (document.getElementById('orientation') as HTMLSelectElement).value;
+  document.querySelectorAll<HTMLButtonElement>('#orientation-pick button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.value === value)));
+}
+
+function setupFormats(): void {
+  for (const hostId of ['format-picks', 'export-picks']) {
+    const host = document.getElementById(hostId)!;
+    for (const f of FORMAT_ORDER) {
+      const label = Object.assign(document.createElement('label'), { className: 'format-pick' });
+      const box = Object.assign(document.createElement('input'), { type: 'checkbox' });
+      box.dataset.format = f;
+      box.addEventListener('change', () => {
+        formats = FORMAT_ORDER.filter((x) => (x === f ? box.checked : formats.includes(x)));
+        syncFormats();
+      });
+      label.append(box);
+      label.insertAdjacentHTML('beforeend', `${icon(FORMATS[f].icon)}<span>${FORMATS[f].name}</span>`);
+      host.appendChild(label);
+    }
+  }
+}
+
+function syncFormats(): void {
+  document.querySelectorAll<HTMLInputElement>('input[data-format]').forEach((b) => (b.checked = formats.includes(b.dataset.format as ReportFormat)));
+  const n = formats.length;
+  document.getElementById('export-title')!.textContent = n ? `Export ${n} format${n === 1 ? '' : 's'}` : 'Export';
+  const btn = document.getElementById('export-now') as HTMLButtonElement;
+  btn.innerHTML = `${icon('download')}<span>${n ? `Export ${formats.map((f) => FORMATS[f].label).join(', ')}` : 'Pick a format'}</span>`;
+  btn.disabled = !n;
+  document.getElementById('export-note')!.textContent = 'Exports read every row of every sheet, then download. Charts and tables are editable in PowerPoint, Word and Excel where Office supports them; other visuals go in as Tableau images.';
+  document.getElementById('save-report-2')!.innerHTML = `${icon('layers')}<span>${savedRef ? `Save "${savedRef.name}"` : 'Save report…'}</span>`;
+  document.getElementById('saved-where')!.textContent = savedRef ? 'Saved reports keep their settings and every file exported from them in the project folder (saved-reports).' : 'Save the report to reopen it later; its exports are then kept with it.';
+}
+
+let proofTimer = 0;
+/** Redraw the open step's page preview soon (typing doesn't redraw on every key). */
+function scheduleProof(): void {
+  window.clearTimeout(proofTimer);
+  proofTimer = window.setTimeout(drawProofs, 350);
+}
+
+function drawProofs(): void {
+  if (!template) return;
+  const tpl = () => readForm(structuredClone(template));
+  if (screen === 'setup') renderProof(document.getElementById('setup-desk')!, document.getElementById('setup-pages')!, request, tpl(), { onSelect: updatePageLabel });
+  if (screen === 'build') drawBuildProof();
+  if (screen === 'preview') renderProof(document.getElementById('proof-desk')!, document.getElementById('proof-pages')!, request, tpl());
+  if (screen === 'setup') updatePageLabel();
+}
+
+function drawBuildProof(): void {
+  renderProof(document.getElementById('build-desk')!, document.getElementById('build-pages')!, request, readForm(structuredClone(template)), {
+    select: selectedSheet ? `sheet:${selectedSheet}` : undefined,
+    onSelect: (key) => {
+      if (!key.startsWith('sheet:')) return;
+      selectedSheet = key.slice(6);
+      renderBuild();
+    },
+  });
+}
+
+/** Report setup's ‹ › page buttons step through the preview's pages. */
+function pageStep(delta: number): void {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('#setup-pages button')];
+  const i = buttons.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+  buttons[Math.min(buttons.length - 1, Math.max(0, i + delta))]?.click();
+  updatePageLabel();
+}
+
+function updatePageLabel(): void {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('#setup-pages button')];
+  const i = buttons.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+  document.getElementById('setup-page-label')!.textContent = buttons.length ? `Page ${i + 1} of ${buttons.length}: ${buttons[i]?.firstChild?.textContent ?? ''}` : '';
 }
 
 // ---------- report themes (6e) ----------
@@ -1056,18 +1628,20 @@ function readForm(t: ReportTemplate): ReportTemplate {
   t.contents = input('contents').checked;
   t.contentsGroups = input('contents-groups').checked;
   t.watermark = input('watermark').value.trim();
+  t.formats = [...formats];
   return t;
 }
 
+/** Save & close: the settings go into the workbook (the panel exports with them). */
 function save(): void {
   readForm(template);
   if (!template.sheets.some((s) => s.include)) {
-    showTab('sheets');
-    setStatus('Tick at least one sheet to save', 'error');
+    show('visuals');
+    setStatus('Select at least one visual to save', 'error');
     return;
   }
   rememberSplitColors(template);
-  close({ action: 'save', template });
+  close({ action: 'save', template, saved: savedRef });
 }
 
 /**
@@ -1090,7 +1664,7 @@ function rememberSplitColors(t: ReportTemplate): void {
 
 function close(result: ConfigureResult): void {
   if (mockBridge) {
-    if (result.action === 'save') mockBridge.close(JSON.stringify(result));
+    if (result.action === 'save' || result.saved) mockBridge.close(JSON.stringify(result));
     else mockBridge.cancel();
     return;
   }

@@ -3,152 +3,242 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PixelPrint · Configure</title>
+    <title>PixelPrint</title>
     <script src="/lib/tableau.extensions.1.latest.min.js"></script>
   </head>
-  <body class="dialog">
-    <header class="dialog-head">
-      <div class="dialog-title">
-        <span class="brand" id="brand"><span class="brand-name">Configure report</span></span>
-        <span id="status" class="status busy" role="status" aria-live="polite">Connecting…</span>
-        <!-- 6g: help for the open tab, in a panel on the right (src/configure/help.ts) -->
-        <button id="help-toggle" type="button" class="small ghost help-toggle" aria-expanded="false" aria-controls="help-panel"></button>
-      </div>
-      <div class="tabs" role="tablist" aria-label="Report settings">
-        <button type="button" role="tab" id="tab-report" aria-controls="panel-report" aria-selected="true">Report and pages</button>
-        <button type="button" role="tab" id="tab-branding" aria-controls="panel-branding" aria-selected="false" tabindex="-1">Branding</button>
-        <button type="button" role="tab" id="tab-sheets" aria-controls="panel-sheets" aria-selected="false" tabindex="-1">Sheets and columns</button>
-        <button type="button" role="tab" id="tab-fields" aria-controls="panel-fields" aria-selected="false" tabindex="-1">Filters and parameters</button>
-        <button type="button" role="tab" id="tab-proof" aria-controls="panel-proof" aria-selected="false" tabindex="-1">Proof</button>
-      </div>
+  <!-- UI redesign: the PixelPrint window. Home, the report wizard (Select visuals → Report setup →
+       Build report → Preview & export → Schedule), Saved reports and Scheduled jobs.
+       Every field of the old Configure dialog keeps its id: src/configure/dialog.ts reads and saves
+       them as before. -->
+  <body class="dialog app">
+    <header class="app-bar dialog-head">
+      <a class="app-logo" id="app-home" href="#home" title="Home"></a>
+      <span class="app-sep"></span>
+      <span class="app-crumb" id="app-crumb">Home</span>
+      <span id="status" class="status busy" role="status" aria-live="polite">Connecting…</span>
+      <span class="app-spacer"></span>
+      <button id="help-toggle" type="button" class="pp-btn ghost small help-toggle" aria-expanded="false" aria-controls="help-panel"></button>
+      <span class="app-user" id="app-user"></span>
+      <button id="app-close" type="button" class="pp-btn ghost small" aria-label="Close PixelPrint" title="Close"></button>
     </header>
 
-    <!-- 6g: first use only (a report never saved), until dismissed -->
+    <nav id="stepper" class="stepper" aria-label="Report steps" hidden></nav>
     <div id="start-here" class="start-here" hidden></div>
 
-    <form id="form" autocomplete="off">
-      <!-- 4d: shown above every tab when the template doesn't match the dashboard -->
-      <section id="fix-section" class="compat" hidden style="margin: 12px 16px 0">
-        <h2 data-help="fix">Fix mapping</h2>
-        <p class="hint">The saved report refers to items that are no longer on this dashboard (renamed or removed in Tableau). Point each one at its new name to keep its settings, or leave it to be removed. Changes apply on Save; Cancel undoes them.</p>
-        <table class="grid-table fix-table" id="fixes"></table>
-        <ul id="auto-fixes" class="log"></ul>
-      </section>
+    <main class="app-main" id="app-main">
+      <section id="screen-home" class="screen" hidden></section>
+      <section id="screen-saved" class="screen" hidden></section>
+      <section id="screen-jobs" class="screen" hidden></section>
 
-      <div class="tab-panel" role="tabpanel" id="panel-report" aria-labelledby="tab-report">
-        <p class="tab-intro">What the report calls itself, which extra pages it has, and how the PDF is laid out.</p>
-        <h2 data-help="report">Report</h2>
-        <div class="fields">
-          <label>Title <input id="title" type="text" /></label>
-          <label>Subtitle <input id="subtitle" type="text" placeholder="Optional, for example: For internal use" /></label>
-          <label>Footer text <input id="footer" type="text" placeholder="Optional, for example: Confidential, Neenopal" /></label>
-        </div>
-
-        <h2 data-help="pages">Pages</h2>
-        <div class="fields">
-          <label class="inline"><input id="cover-page" type="checkbox" /> Cover page: logo, title, subtitle, note and date (a Cover tab in Excel)</label>
-          <label>Cover note (optional, several lines allowed)
-            <textarea id="cover-note" rows="3" placeholder="For example:&#10;Prepared for: Treasury team&#10;Period: December 2024"></textarea>
-          </label>
-          <label class="inline"><input id="contents" type="checkbox" /> Table of contents, with page numbers (a clickable list in Excel)</label>
-          <label class="inline"><input id="contents-groups" type="checkbox" /> List each group in the contents (when a sheet is grouped)</label>
-          <label>Watermark on every page (empty for none)
-            <span class="input-clear">
-              <input id="watermark" type="text" placeholder="For example: CONFIDENTIAL or DRAFT" />
-              <button id="watermark-clear" type="button" class="small" title="Clear the watermark">Clear</button>
-            </span>
-          </label>
-        </div>
-
-        <h2 data-help="page-setup">PDF and Word pages</h2>
-        <div class="fields row">
-          <label>Page size
-            <select id="page-size">
-              <option value="A4">A4</option>
-              <option value="LETTER">Letter</option>
-              <option value="LEGAL">Legal</option>
-            </select>
-          </label>
-          <label>Orientation
-            <select id="orientation">
-              <option value="auto">Automatic (landscape above 6 columns)</option>
-              <option value="portrait">Portrait</option>
-              <option value="landscape">Landscape</option>
-            </select>
-          </label>
-        </div>
-      </div>
-
-      <div class="tab-panel" role="tabpanel" id="panel-branding" aria-labelledby="tab-branding" hidden>
-        <p class="tab-intro">The report's look: your logo, your colour, how negative numbers read, and the table style.</p>
-        <h2 data-help="logo-colour">Logo and colour</h2>
-        <div class="branding">
-          <div class="logo-box">
-            <img id="logo-preview" alt="Logo preview" />
-            <span id="logo-placeholder" class="hint">No logo yet: the PixelPrint mark is used</span>
+      <form id="form" autocomplete="off">
+        <!-- 1. Select visuals -->
+        <section id="step-visuals" class="screen" hidden>
+          <div class="screen-head">
+            <div class="grow">
+              <h1>1. Select visuals</h1>
+              <p>Choose the worksheets on this dashboard to include in your report.</p>
+            </div>
           </div>
-          <div class="fields">
-            <label>Logo (PNG or JPG; large images are shrunk to 600 × 200 px)
-              <input id="logo-file" type="file" accept="image/png,image/jpeg" />
-            </label>
-            <div><button id="logo-remove" type="button" class="small">Remove logo</button> <span id="logo-info" class="hint"></span></div>
-            <label>Brand colour (titles, headings, table header, and this window)
-              <span class="color-row"><input id="brand-color" type="color" /> <button id="color-reset" type="button" class="small">Use default navy</button></span>
-            </label>
+          <!-- 4d: when the saved settings don't match the dashboard -->
+          <section id="fix-section" class="compat" hidden>
+            <h2 data-help="fix">Fix mapping</h2>
+            <p class="hint">The saved report refers to items that are no longer on this dashboard (renamed or removed in Tableau). Point each one at its new name to keep its settings, or leave it to be removed.</p>
+            <table class="grid-table fix-table" id="fixes"></table>
+            <ul id="auto-fixes" class="log"></ul>
+          </section>
+          <div class="visuals-layout">
+            <div class="side-nav" id="visual-filter" role="group" aria-label="Show"></div>
+            <div>
+              <div class="toolbar">
+                <label class="search">
+                  <span id="search-icon"></span>
+                  <input id="visual-search" type="search" placeholder="Search by name…" aria-label="Search visuals by name" />
+                </label>
+                <span class="grow" style="flex: 1"></span>
+                <span class="count" id="visual-count"></span>
+                <button id="select-all" type="button" class="pp-btn small">Select all</button>
+                <button id="select-none" type="button" class="pp-btn small">Clear</button>
+              </div>
+              <div class="pp-card list-wrap">
+                <table class="pp-table" id="visual-list"></table>
+              </div>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <h2 data-help="preset">Report preset</h2>
-        <p class="hint">One click sets the table style, numbers, totals, cover page, contents and orientation. Title, sheets, logo and colour stay as they are, and you can still change anything afterwards.</p>
-        <div class="presets" id="presets" role="group" aria-label="Report presets"></div>
-        <p class="hint preset-state" id="preset-state" aria-live="polite"></p>
-
-        <h2 data-help="numbers">Numbers</h2>
-        <div class="fields">
-          <label>Negative numbers
-            <select id="negatives">
-              <option value="tableau">As in Tableau, for example $-453.36</option>
-              <option value="brackets">In brackets, for example ($453.36)</option>
-              <option value="minus">Minus sign first, for example -$453.36</option>
-            </select>
-          </label>
-          <label class="inline"><input id="negative-red" type="checkbox" /> Show negative numbers in red (tables and totals)</label>
-          <label class="inline"><input id="zero-dash" type="checkbox" /> Show zeros as a dash (–), as accountants do</label>
-          <label class="inline"><input id="accounting-totals" type="checkbox" /> Double line under the final total (the grand total, or each group's total when there is none)</label>
-        </div>
-
-        <h2 data-help="table-style">Table style</h2>
-        <div class="themes" id="themes" role="radiogroup" aria-label="Table style"></div>
-      </div>
-
-      <div class="tab-panel" role="tabpanel" id="panel-sheets" aria-labelledby="tab-sheets" hidden>
-        <p class="tab-intro">Ticked sheets go into the report, in this order (drag ⠿ or use ▲▼). Open a sheet's columns to rename, hide, format, group, total or colour them, to show it as cards, or to add a chart.</p>
-        <h2 class="sheets-heading" data-help="sheets">Sheets in the report</h2>
-        <table class="grid-table" id="sheets"></table>
-      </div>
-
-      <div class="tab-panel" role="tabpanel" id="panel-fields" aria-labelledby="tab-fields" hidden>
-        <p class="tab-intro">What the report lists under "Filters applied" and "Parameters". Hidden filters still filter the data; they're just not printed.</p>
-        <h2 data-help="filters">Filters</h2>
-        <table class="grid-table" id="filters"></table>
-        <label class="inline"><input id="show-all-filters" type="checkbox" /> Also list filters that are set to "All"</label>
-        <h2 data-help="parameters">Parameters</h2>
-        <p class="hint">Tableau returns every parameter in the workbook. Tick only the ones that matter for this report.</p>
-        <table class="grid-table" id="parameters"></table>
-      </div>
-
-      <div class="tab-panel" role="tabpanel" id="panel-proof" aria-labelledby="tab-proof" hidden>
-        <p class="tab-intro" data-help="proof" data-help-label="Proof">The report's first pages with your current settings and the first rows of each sheet. Nothing is saved until you click Save.</p>
-        <div class="proof-layout">
-          <div>
-            <div class="proof-pages" id="proof-pages" role="group" aria-label="Page to show"></div>
-            <p class="proof-note">Want the real file? <button id="proof-pdf" type="button" class="small">Download a sample PDF</button></p>
-            <p class="proof-note">The sample uses the first 40 rows of each sheet, so totals and page counts are smaller than in a real export.</p>
+        <!-- 2. Report setup -->
+        <section id="step-setup" class="screen" hidden>
+          <div class="screen-head">
+            <div class="grow">
+              <h1>2. Report setup</h1>
+              <p>The report's name, page layout, output formats and look.</p>
+            </div>
           </div>
-          <div class="proof-desk" id="proof-desk"></div>
-        </div>
-      </div>
-    </form>
+          <div class="setup-layout">
+            <div class="pp-card pp-card-pad">
+              <label class="pp-field"><span>Report name *</span>
+                <input id="title" type="text" />
+                <small>A clear name to identify this report. Empty: the dashboard's name.</small>
+              </label>
+              <div class="pp-row">
+                <label class="pp-field"><span>Subtitle</span><input id="subtitle" type="text" placeholder="Optional, e.g. For internal use" /></label>
+                <label class="pp-field"><span>Footer text</span><input id="footer" type="text" placeholder="Optional, e.g. Confidential" /></label>
+              </div>
+              <div class="pp-row">
+                <label class="pp-field"><span data-help="page-setup">Page size</span>
+                  <select id="page-size">
+                    <option value="A4">A4</option>
+                    <option value="LETTER">Letter</option>
+                    <option value="LEGAL">Legal</option>
+                  </select>
+                </label>
+                <div class="pp-field"><span class="pp-label">Orientation</span>
+                  <div class="segmented" id="orientation-pick" role="group" aria-label="Orientation"></div>
+                  <select id="orientation" hidden>
+                    <option value="auto">Automatic (landscape above 6 columns)</option>
+                    <option value="portrait">Portrait</option>
+                    <option value="landscape">Landscape</option>
+                  </select>
+                </div>
+              </div>
+              <div class="pp-field"><span class="pp-label">Output format(s)</span>
+                <small>The formats to export and schedule.</small>
+                <div class="format-picks" id="format-picks"></div>
+              </div>
+
+              <details class="more" id="more-options">
+                <summary>More options <small>Cover page, contents, watermark, branding, number formatting, table style, filters</small></summary>
+
+                <div class="more-section">
+                  <h3 data-help="pages">Pages</h3>
+                  <label class="inline"><input id="cover-page" type="checkbox" /> Cover page: logo, title, subtitle, note and date</label>
+                  <label class="pp-field"><span>Cover note</span>
+                    <textarea id="cover-note" rows="3" placeholder="For example:&#10;Prepared for: Treasury team&#10;Period: December 2024"></textarea>
+                  </label>
+                  <label class="inline"><input id="contents" type="checkbox" /> Table of contents, with page numbers</label>
+                  <label class="inline"><input id="contents-groups" type="checkbox" /> List each group in the contents</label>
+                  <label class="pp-field"><span>Watermark on every page</span>
+                    <span class="input-clear">
+                      <input id="watermark" type="text" placeholder="For example: CONFIDENTIAL or DRAFT" />
+                      <button id="watermark-clear" type="button" class="pp-btn small">Clear</button>
+                    </span>
+                  </label>
+                </div>
+
+                <div class="more-section">
+                  <h3 data-help="logo-colour">Logo and colour</h3>
+                  <div class="branding">
+                    <div class="logo-box">
+                      <img id="logo-preview" alt="Logo preview" />
+                      <span id="logo-placeholder" class="hint">No logo yet: the PixelPrint mark is used</span>
+                    </div>
+                    <div class="fields">
+                      <label>Logo (PNG or JPG; large images are shrunk to 600 × 200 px)
+                        <input id="logo-file" type="file" accept="image/png,image/jpeg" />
+                      </label>
+                      <div><button id="logo-remove" type="button" class="pp-btn small">Remove logo</button> <span id="logo-info" class="hint"></span></div>
+                      <label>Brand colour (titles, headings, table header)
+                        <span class="color-row"><input id="brand-color" type="color" /> <button id="color-reset" type="button" class="pp-btn small">Use default navy</button></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="more-section">
+                  <h3 data-help="preset">Report preset</h3>
+                  <p class="hint">One click sets the table style, numbers, totals, cover page, contents and orientation.</p>
+                  <div class="presets" id="presets" role="group" aria-label="Report presets"></div>
+                  <p class="hint preset-state" id="preset-state" aria-live="polite"></p>
+                </div>
+
+                <div class="more-section">
+                  <h3 data-help="numbers">Numbers</h3>
+                  <label class="pp-field"><span>Negative numbers</span>
+                    <select id="negatives">
+                      <option value="tableau">As in Tableau, for example $-453.36</option>
+                      <option value="brackets">In brackets, for example ($453.36)</option>
+                      <option value="minus">Minus sign first, for example -$453.36</option>
+                    </select>
+                  </label>
+                  <label class="inline"><input id="negative-red" type="checkbox" /> Show negative numbers in red</label>
+                  <label class="inline"><input id="zero-dash" type="checkbox" /> Show zeros as a dash (–)</label>
+                  <label class="inline"><input id="accounting-totals" type="checkbox" /> Double line under the final total</label>
+                </div>
+
+                <div class="more-section">
+                  <h3 data-help="table-style">Table style</h3>
+                  <div class="themes" id="themes" role="radiogroup" aria-label="Table style"></div>
+                </div>
+
+                <div class="more-section">
+                  <h3 data-help="filters">Filters listed in the report</h3>
+                  <table class="grid-table" id="filters"></table>
+                  <label class="inline"><input id="show-all-filters" type="checkbox" /> Also list filters that are set to "All"</label>
+                  <h3 data-help="parameters">Parameters listed in the report</h3>
+                  <table class="grid-table" id="parameters"></table>
+                </div>
+              </details>
+            </div>
+
+            <aside class="preview-panel">
+              <h2>Page preview</h2>
+              <p>A sample page with your current settings.</p>
+              <div class="proof-desk" id="setup-desk"></div>
+              <div class="page-nav">
+                <button id="setup-prev" type="button" class="pp-btn small" aria-label="Previous page">‹</button>
+                <span id="setup-page-label" class="hint"></span>
+                <button id="setup-next" type="button" class="pp-btn small" aria-label="Next page">›</button>
+              </div>
+              <div id="setup-pages" hidden></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- 3. Build report -->
+        <section id="step-build" class="screen build" hidden>
+          <div class="build-layout">
+            <aside class="build-side">
+              <h3>Pages</h3>
+              <div class="proof-pages" id="build-pages" role="group" aria-label="Page to show"></div>
+              <h3 data-help="sheets">Report visuals <small class="hint">drag to reorder</small></h3>
+              <ul class="visual-order" id="build-order"></ul>
+            </aside>
+            <div class="build-canvas"><div class="proof-desk" id="build-desk"></div></div>
+            <aside class="edit-panel" id="edit-panel"></aside>
+          </div>
+        </section>
+
+        <!-- 4. Preview & export -->
+        <section id="step-preview" class="screen" hidden>
+          <div class="screen-head">
+            <div class="grow">
+              <h1>4. Preview &amp; export</h1>
+              <p data-help="proof" data-help-label="Proof">The report's pages with your settings and the first rows of each sheet. The export reads every row.</p>
+            </div>
+          </div>
+          <div class="preview-layout">
+            <div>
+              <div class="proof-pages" id="proof-pages" role="group" aria-label="Page to show"></div>
+              <p class="proof-note">Want the real file now? <button id="proof-pdf" type="button" class="pp-btn small">Download a sample PDF</button></p>
+              <p class="proof-note">The sample uses the first 40 rows of each sheet.</p>
+            </div>
+            <div class="proof-desk" id="proof-desk"></div>
+            <div class="pp-card pp-card-pad export-card">
+              <h2 id="export-title"></h2>
+              <div class="format-picks" id="export-picks"></div>
+              <p class="pp-help" id="export-note"></p>
+              <button id="export-now" type="button" class="pp-btn blue block large"></button>
+              <p></p>
+              <button id="save-report-2" type="button" class="pp-btn block"></button>
+              <p class="pp-help" id="saved-where"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Schedule (UI only) -->
+        <section id="step-schedule" class="screen" hidden></section>
+      </form>
+    </main>
 
     <aside id="help-panel" class="help-panel" hidden aria-labelledby="help-title">
       <div class="help-head">
@@ -158,10 +248,14 @@
       <div id="help-body" class="help-body"></div>
     </aside>
 
-    <footer class="dialog-actions">
+    <footer class="app-actions dialog-actions" id="app-actions" hidden>
+      <button id="cancel" type="button" class="pp-btn">Cancel</button>
       <span id="revision" class="hint"></span>
-      <button id="cancel" type="button">Cancel</button>
-      <button id="save" type="button" class="primary">Save</button>
+      <span class="grow"></span>
+      <button id="save-report" type="button" class="pp-btn"></button>
+      <button id="save" type="button" class="pp-btn" title="Save these settings in the workbook and close">Save &amp; close</button>
+      <button id="back" type="button" class="pp-btn"></button>
+      <button id="next" type="button" class="pp-btn primary"></button>
     </footer>
 
     <script type="module" src="/src/configure/dialog.ts"></script>

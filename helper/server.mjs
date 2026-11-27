@@ -15,6 +15,7 @@ import { connect, getViews } from './tableau.mjs';
 import { tableauWindowPid } from './tableau-window.mjs';
 import { renderSlideImage } from './worksheet-image.mjs';
 import { readFullWorksheetImages } from './full-worksheet-images.mjs';
+import { handleStore } from './store.mjs';
 
 const PORT = Number(process.env.PIXELPRINT_HELPER_PORT ?? 4179);
 /** The pages PixelPrint runs from: the dev server, the mock test build and the published extension. */
@@ -40,8 +41,9 @@ const fullImages = new Map(); // pid → { at, promise: Promise<Map<name, Buffer
 function headersFor(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'X-PixelPrint-Request',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'X-PixelPrint-Request, X-PixelPrint-Session, Content-Type',
+    'Access-Control-Expose-Headers': 'Content-Disposition',
     // Chrome's Private Network Access: an https page (the published extension) calling localhost
     'Access-Control-Allow-Private-Network': 'true',
     'Access-Control-Max-Age': '600',
@@ -85,9 +87,21 @@ const server = createServer(async (request, response) => {
     return;
   }
   // a custom header: a plain cross-site form or image request can't send it
-  if (request.method !== 'GET' || request.headers['x-pixelprint-request'] !== '1') return reply(response, 403, origin, { error: 'PixelPrint only.' });
+  if (request.headers['x-pixelprint-request'] !== '1') return reply(response, 403, origin, { error: 'PixelPrint only.' });
   const url = new URL(request.url ?? '/', `http://localhost:${PORT}`);
   try {
+    // login, saved reports, schedules (helper/store.mjs)
+    const handled = await handleStore(
+      request,
+      url,
+      (status, data) => reply(response, status, origin, data),
+      (status, buffer, name) =>
+        response
+          .writeHead(status, { ...headersFor(origin), 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` })
+          .end(buffer),
+    );
+    if (handled) return;
+    if (request.method !== 'GET') return reply(response, 405, origin, { error: 'Not allowed.' });
     if (url.pathname === '/api/status') {
       const connection = await tableauFor(request.socket).catch((error) => ({ error }));
       if ('error' in connection) return reply(response, 200, origin, { ok: true, tableau: false, error: connection.error.message });
@@ -113,7 +127,7 @@ const server = createServer(async (request, response) => {
     return reply(response, 404, origin, { error: 'Not found.' });
   } catch (error) {
     console.warn(`[helper] ${url.pathname}${url.search}: ${error.message}`);
-    return reply(response, 502, origin, { error: error.message });
+    return reply(response, error.status ?? 502, origin, { error: error.message });
   }
 });
 
