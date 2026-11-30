@@ -8,17 +8,6 @@
     <script src="/lib/tableau.extensions.1.latest.min.js"></script>
   </head>
   <body class="panel" data-size="full">
-    <!-- UI redesign: the PixelPrint app bar (after login): Home, Create report, Saved reports, Schedules -->
-    <nav id="panel-app" class="panel-app" aria-label="PixelPrint" hidden>
-      <span class="app-logo" id="panel-app-brand"></span>
-      <button id="go-home" type="button" class="pp-btn"></button>
-      <button id="go-create" type="button" class="pp-btn blue" hidden></button>
-      <button id="go-saved" type="button" class="pp-btn"></button>
-      <button id="go-jobs" type="button" class="pp-btn" hidden></button>
-      <span id="saved-tag" class="saved-tag" hidden></span>
-      <span class="app-user" id="panel-user"></span>
-      <button id="logout" type="button" class="pp-btn" title="Log out"></button>
-    </nav>
     <header class="topbar">
       <span class="brand" id="brand"><span class="brand-name">PixelPrint</span></span>
       <span id="status" class="status busy" role="status" aria-live="polite">Connecting to Tableau…</span>

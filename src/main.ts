@@ -36,11 +36,6 @@ import { friendlyError, startProgress, toast } from './ui/feedback';
 import { icon, iconEl } from './ui/icons';
 import { FORMATS, setupExportMenu, setupSizeModes, type ReportFormat } from './ui/panelChrome';
 import { setupGuide } from './ui/guide';
-import './app/app.css';
-import { brandHtml, showLogin } from './app/login';
-import { currentSession, logout, resumeSession, type Session } from './app/session';
-import { uploadFile } from './app/store';
-import type { AppRoute, SavedRef } from './configure/protocol';
 
 const PREVIEW_ROWS = 200; // enough to see 5b colours on chart sheets whose first rows are another mark layer; the box scrolls
 const CHART_PREVIEW_ROWS = 5000; // 5c: rows read for a sheet's chart preview (exports read every row)
@@ -61,79 +56,6 @@ let exportMenu: ReturnType<typeof setupExportMenu> | undefined;
 let lastCompat: CompatReport | undefined;
 
 const isAuthoring = () => tableau.extensions.environment?.mode === 'authoring';
-/** UI redesign: the saved report (project folder) the panel's settings came from: exports are kept there too. */
-let currentSaved: SavedRef | undefined;
-
-/** The dummy login (users.csv via the local helper): resolves once someone is logged in. */
-function requireLogin(): Promise<Session> {
-  return resumeSession().then(
-    (s) =>
-      s ??
-      new Promise<Session>((resolve) => {
-        showLogin(resolve);
-      }),
-  );
-}
-
-/** The navy app bar on top of the panel: where the PixelPrint window opens, who is logged in. */
-function setupPanelApp(session: Session): void {
-  const bar = document.getElementById('panel-app')!;
-  document.getElementById('panel-app-brand')!.innerHTML = brandHtml();
-  const label = (id: string, ic: Parameters<typeof icon>[0], text: string) => {
-    const b = document.getElementById(id) as HTMLButtonElement;
-    b.innerHTML = `${icon(ic)}<span class="label-text">${text}</span>`;
-    b.title = text;
-    return b;
-  };
-  label('go-home', 'home', 'Home').onclick = () => void openConfigure('home');
-  label('go-create', 'filePlus', 'Create report').onclick = () => void openConfigure('create');
-  label('go-saved', 'layers', 'Saved reports').onclick = () => void openConfigure('saved');
-  label('go-jobs', 'calendar', 'Schedules').onclick = () => void openConfigure('jobs');
-  const user = document.getElementById('panel-user')!;
-  user.innerHTML = `<span class="avatar">${(session.user.name[0] ?? '?').toUpperCase()}</span><span class="label-text"></span>`;
-  user.querySelector('.label-text')!.textContent = session.user.name;
-  const out = label('logout', 'logout', 'Log out');
-  out.onclick = async () => {
-    await logout();
-    bar.hidden = true;
-    currentSaved = undefined;
-    setupPanelApp(await requireLogin());
-  };
-  bar.hidden = false;
-  updateSavedTag();
-}
-
-/** Show the saved report the panel is exporting into, and the author-only buttons. */
-function updateSavedTag(): void {
-  const tag = document.getElementById('saved-tag')!;
-  tag.hidden = !currentSaved;
-  tag.textContent = currentSaved ? `Saved report: ${currentSaved.name}` : '';
-  tag.title = currentSaved ? 'Exports are also kept in this saved report’s folder' : '';
-  let authoring = false;
-  try {
-    authoring = isAuthoring();
-  } catch {
-    authoring = false;
-  }
-  document.getElementById('go-create')!.hidden = !authoring;
-  document.getElementById('go-jobs')!.hidden = !authoring;
-}
-
-/** A finished export: download it, and keep a copy in the saved report's folder when there is one. */
-function deliver(data: Blob | ArrayBuffer | Uint8Array, fileName: string, mime: string): void {
-  downloadViaBlobLink(data as BlobPart, fileName, mime);
-  const saved = currentSaved;
-  if (!saved || !currentSession()) return;
-  uploadFile(saved.id, fileName, data)
-    .then((r) => {
-      log(`Kept "${r.name}" in saved report "${saved.name}" (${r.path})`, 'ok');
-      toast('ok', `Saved to "${saved.name}"`, `${r.name} is in the report's folder too.`);
-    })
-    .catch((err) => {
-      log(`Couldn't keep "${fileName}" in saved report "${saved.name}": ${errorText(err)}`, 'warn');
-      toast('warn', "The file wasn't added to the saved report", errorText(err));
-    });
-}
 
 async function start(): Promise<void> {
   // Development only: ?mock replaces Tableau with a fake dashboard (src/dev/mockTableau.ts).
@@ -192,9 +114,6 @@ async function start(): Promise<void> {
     return;
   }
 
-  // UI redesign: log in first (users.csv, via the local helper); the panel loads underneath
-  void requireLogin().then(setupPanelApp);
-
   renderEnvironment();
   exportMenu = setupExportMenu((f) => void exportReport(f));
   const refreshButton = document.getElementById('refresh') as HTMLButtonElement;
@@ -207,7 +126,7 @@ async function start(): Promise<void> {
   if (isAuthoring()) {
     const configureButton = document.getElementById('configure') as HTMLButtonElement;
     configureButton.hidden = false;
-    configureButton.addEventListener('click', () => void openConfigure('create'));
+    configureButton.addEventListener('click', () => void openConfigure());
   } else {
     document.getElementById('chart-lab-block')!.hidden = true;
   }
@@ -665,14 +584,14 @@ async function exportReport(format: ReportFormat): Promise<void> {
       const { blob, zip } = await buildCsvExport(data);
       if (!zip) fileName = `${safeFileName(data[0].displayName ?? data[0].sheet)} ${timestamp()}.csv`;
       else fileName = fileName.replace(/\.csv$/, '.zip');
-      deliver(blob, fileName, zip ? 'application/zip' : 'text/csv');
+      downloadViaBlobLink(blob, fileName, zip ? 'application/zip' : 'text/csv');
       summary = zip
         ? `${data.length} CSV files in one ZIP, ${Math.round(blob.size / 1024)} KB`
         : `${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}, ${Math.round(blob.size / 1024)} KB`;
     } else if (format === 'xlsx') {
       const { buildWorkbook, XLSX_MIME } = await import('./export/xlsx');
       const buffer = await buildWorkbook(ctx, data);
-      deliver(buffer, fileName, XLSX_MIME);
+      downloadViaBlobLink(buffer, fileName, XLSX_MIME);
       // 5c-4: a chart above or below the table has a tab of its own
       const tabCount = data.length + data.filter((d) => d.chart?.model && d.chart.placement !== 'only').length;
       const charts = data.filter((d) => d.chart?.model).length;
@@ -681,12 +600,12 @@ async function exportReport(format: ReportFormat): Promise<void> {
       // Phase 5e; the Word library loads only when first used
       const { buildDocx, DOCX_MIME } = await import('./export/docx');
       const blob = await buildDocx(ctx, data, pdfOptions());
-      deliver(blob, fileName, DOCX_MIME);
+      downloadViaBlobLink(blob, fileName, DOCX_MIME);
       summary = `${Math.round(blob.size / 1024)} KB${ctx.contents ? '. Word asks to update fields when it opens: choose Yes' : ''}`;
     } else if (format === 'pptx') {
       const { buildPptx, PPTX_MIME } = await import('./export/pptx');
       const blob = await buildPptx(ctx, data);
-      deliver(blob, fileName, PPTX_MIME);
+      downloadViaBlobLink(blob, fileName, PPTX_MIME);
       summary = `${Math.round(blob.size / 1024)} KB`;
     } else {
       // 5c: charts are drawn here (the worker has no fonts to measure with), at the page's width
@@ -696,7 +615,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
       const problems = await checkPdf(blob, pageCount);
       problems.forEach((p) => log(`PDF check: ${p.message}`, p.level));
       if (problems.some((p) => p.level === 'error')) throw new Error('PDF failed its quality check, so it was not downloaded');
-      deliver(blob, fileName, 'application/pdf');
+      downloadViaBlobLink(blob, fileName, 'application/pdf');
       summary = `${pageCount} page${pageCount === 1 ? '' : 's'}, ${Math.round(blob.size / 1024)} KB`;
       log(`PDF built in the ${where === 'worker' ? 'background (Web Worker)' : 'page'}`);
     }
@@ -835,14 +754,8 @@ async function readInventory(db: Dashboard): Promise<Inventory> {
   };
 }
 
-/**
- * UI redesign: a viewer can open a saved report (project folder) and export it, but Tableau saves
- * settings only in edit mode, so its settings live here for the session instead of in the workbook.
- */
-let sessionTemplate: ReportTemplate | undefined;
-
 function savedTemplate(): ReportTemplate | null {
-  return sessionTemplate ?? parseTemplate(tableau.extensions.settings.get(TEMPLATE_SETTINGS_KEY));
+  return parseTemplate(tableau.extensions.settings.get(TEMPLATE_SETTINGS_KEY));
 }
 
 async function loadTemplate(): Promise<void> {
@@ -911,27 +824,13 @@ function applyTemplateToPanel(): void {
   updateReportLine();
 }
 
-/** Screens only authors may open (they change the report); viewers get Home and Saved reports. */
-const AUTHOR_ROUTES = new Set<AppRoute>(['create', 'jobs', 'schedule']);
-
-/**
- * Open the PixelPrint window (the Configure dialog, redesigned): Home, the report wizard, saved
- * reports or schedules. Closing it can save the settings and ask for exports, which run here with
- * every row of every sheet.
- */
-async function openConfigure(route: AppRoute = 'create'): Promise<void> {
+async function openConfigure(): Promise<void> {
   if (!dashboard) return;
-  const session = currentSession();
-  if (!session) {
-    toast('info', 'Log in first', 'Log in to PixelPrint to open it.');
+  if (!isAuthoring()) {
+    toast('info', 'Configure is for authors', 'Open the dashboard in edit mode to change the report.');
     return;
   }
-  const authoring = isAuthoring();
-  if (!authoring && AUTHOR_ROUTES.has(route)) {
-    toast('info', 'Creating and scheduling reports is for authors', 'Open the dashboard in edit mode to change the report. You can still open saved reports.');
-    return;
-  }
-  setStatus('Opening PixelPrint…', 'busy');
+  setStatus('Opening Configure…', 'busy');
   const inventory = await readInventory(dashboard);
   const { template: current, report } = reconcile(savedTemplate(), inventory);
   // 6b: a small sample of each sheet + the current filters, for the dialog's Proof view.
@@ -969,10 +868,6 @@ async function openConfigure(route: AppRoute = 'create'): Promise<void> {
     chartSamples,
     specs,
     context: { filters, parameters: params.values, tableauVersion: tableau.extensions.environment.tableauVersion },
-    route,
-    session,
-    authoring,
-    saved: currentSaved,
   };
   setStatus('Ready', 'ok');
 
@@ -980,50 +875,35 @@ async function openConfigure(route: AppRoute = 'create'): Promise<void> {
   try {
     // Next to index.html, wherever it's hosted (a GitHub Pages sub-folder has no dialog.html at the origin root).
     const dialogUrl = new URL('dialog.html', window.location.href).href;
-    // a big window: Tableau fits it to the screen
     const reply = await tableau.extensions.ui.displayDialogAsync(dialogUrl, JSON.stringify(request), {
-      width: 1280,
-      height: 860,
+      width: 1100,
+      height: 780,
       dialogStyle: tableau.DialogStyle.Modal,
     });
     result = JSON.parse(reply) as ConfigureResult;
   } catch (err) {
     // Closing the dialog with its own X button rejects the promise: treat as cancel.
-    log(`PixelPrint window closed without saving (${errorText(err)})`, 'warn');
+    log(`Configure closed without saving (${errorText(err)})`, 'warn');
     return;
   }
-  if (result.saved !== undefined || result.action === 'save') {
-    currentSaved = result.saved;
-    updateSavedTag();
-  }
   if (result.action !== 'save') {
-    log('PixelPrint window closed');
+    log('Configure cancelled');
     return;
   }
 
   const next: ReportTemplate = { ...result.template, revision: current.revision + 1, savedAt: new Date().toISOString() };
-  if (authoring) {
-    try {
-      sessionTemplate = undefined;
-      tableau.extensions.settings.set(TEMPLATE_SETTINGS_KEY, JSON.stringify(next));
-      await tableau.extensions.settings.saveAsync(); // lives in the workbook: save the workbook to keep it
-      log(`Template revision ${next.revision} saved (${JSON.stringify(next).length.toLocaleString()} characters). Save the workbook to keep it`, 'ok');
-      if (!result.export?.length) toast('ok', 'Report setup saved', 'Save the workbook (Ctrl+S) to keep it.');
-    } catch (err) {
-      toast('error', "The report setup wasn't saved", 'Tableau only saves settings while the dashboard is in edit mode. Try again in edit mode.');
-      log(`Saving the template failed: ${errorText(err)}`, 'error');
-      return;
-    }
-  } else {
-    // a viewer exporting a saved report: its settings for this session only
-    sessionTemplate = next;
-    log(`Using saved report "${result.saved?.name ?? next.title}" for this session`, 'ok');
+  try {
+    tableau.extensions.settings.set(TEMPLATE_SETTINGS_KEY, JSON.stringify(next));
+    await tableau.extensions.settings.saveAsync(); // lives in the workbook: save the workbook to keep it
+    await checkTemplate('load'); // re-check: the panel box clears once everything is fixed
+    applyTemplateToPanel();
+    log(`Template revision ${next.revision} saved (${JSON.stringify(next).length.toLocaleString()} characters). Save the workbook to keep it`, 'ok');
+    toast('ok', 'Report setup saved', 'Save the workbook (Ctrl+S) to keep it.');
+    await refresh('template saved');
+  } catch (err) {
+    toast('error', "The report setup wasn't saved", 'Tableau only saves settings while the dashboard is in edit mode. Try again in edit mode.');
+    log(`Saving the template failed: ${errorText(err)}`, 'error');
   }
-  await checkTemplate('load'); // re-check: the panel box clears once everything is fixed
-  applyTemplateToPanel();
-  await refresh('template saved');
-  // the wizard's Export: each chosen format, with every row, one after the other
-  for (const format of result.export ?? []) await exportReport(format);
 }
 
 void lastCompat;

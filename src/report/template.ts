@@ -131,7 +131,6 @@ export interface ReportTemplate {
   theme?: ReportThemeId; // 6e: look of tables in the outputs (default classic)
   zeroDash?: boolean; // 6f: a number that shows as zero is written "–" (accounting); Excel: zero section
   accountingTotals?: boolean; // 6f: double underline under the final total's numbers (grand total, else each group total)
-  formats?: Array<'pdf' | 'xlsx' | 'docx' | 'pptx' | 'csv'>; // UI redesign: the formats the wizard exports (and schedules)
 }
 
 /** What the dashboard currently offers; the dialog edits the template against this. */

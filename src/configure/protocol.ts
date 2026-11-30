@@ -4,21 +4,9 @@ import type { Inventory, ReportTemplate } from '../report/template';
 import type { AppliedFilter } from '../tableau/filters';
 import type { ParameterValue } from '../tableau/parameters';
 import type { SheetData } from '../tableau/sheets';
-import type { ReportFormat } from '../ui/panelChrome';
-import type { Session } from '../app/session';
 
-// Messages between the extension (main.ts) and the PixelPrint window (the Configure dialog,
-// redesigned as an app: Home, the report wizard, saved reports, schedules).
+// Messages between the extension (main.ts) and the Configure dialog.
 // Tableau passes only strings: the open payload in, the close payload out.
-
-/** The screen the window opens on. */
-export type AppRoute = 'home' | 'create' | 'saved' | 'jobs' | 'schedule';
-
-/** A report kept in the project folder (helper/store.mjs), that the window is working on. */
-export interface SavedRef {
-  id: string;
-  name: string;
-}
 
 export interface ConfigureRequest {
   template: ReportTemplate; // already reconciled with the dashboard
@@ -32,20 +20,6 @@ export interface ConfigureRequest {
   specs?: Record<string, SheetSpec>;
   /** 6b: the dashboard's current filters and parameters, for the Proof view */
   context?: { filters: AppliedFilter[]; parameters: ParameterValue[]; tableauVersion: string };
-  /** UI redesign: which screen, who is logged in, authoring or viewing, the saved report in use */
-  route?: AppRoute;
-  session?: Session;
-  authoring?: boolean;
-  saved?: SavedRef;
 }
 
-export type ConfigureResult =
-  | {
-      action: 'save';
-      template: ReportTemplate;
-      /** the saved report these settings belong to: exports are kept in its folder too */
-      saved?: SavedRef;
-      /** export these formats right away (with all rows, in the panel) */
-      export?: ReportFormat[];
-    }
-  | { action: 'cancel'; saved?: SavedRef };
+export type ConfigureResult = { action: 'save'; template: ReportTemplate } | { action: 'cancel' };
