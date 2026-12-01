@@ -38,6 +38,54 @@ export function cleanColumnName(name: string): string {
 export interface ColumnFormat {
   kind: 'number' | 'date' | 'text' | 'bool';
   excelFormat?: string;
+  /**
+   * The number to write is the one in Tableau's text, not its raw value: a BIN field's raw value
+   * is the bin's index (0, 1, 2 …) while its text is the bin's start (0, 3, 5 … 27).
+   */
+  fromText?: boolean;
+}
+
+/**
+ * The number a Tableau text shows ("$1,234.50" → 1234.5, "(12)" → -12, "45%" → 0.45,
+ * "1.2K" → 1200), with how finely it is shown (half a step of its last digit), or undefined
+ * when the text isn't a plain number.
+ */
+export function numberInText(text: string): { value: number; tolerance: number } | undefined {
+  let t = text.trim();
+  let negative = false;
+  if (/^\(.*\)$/.test(t)) {
+    negative = true;
+    t = t.slice(1, -1).trim();
+  }
+  const m = /^([^\d\-+.]*?)\s*([-+−]?)\s*([^\d\-+.]*?)\s*(\d[\d,\s]*(?:\.\d+)?|\.\d+)\s*([KMB%]?)\s*[^\d]*$/i.exec(t);
+  if (!m) return undefined;
+  const [, , sign, , digits, unitRaw] = m;
+  const plain = digits.replace(/[,\s]/g, '');
+  const n = Number(plain);
+  if (!Number.isFinite(n)) return undefined;
+  const unit = unitRaw.toUpperCase();
+  const scale = unit === 'K' ? 1e3 : unit === 'M' ? 1e6 : unit === 'B' ? 1e9 : unit === '%' ? 0.01 : 1;
+  const decimals = plain.includes('.') ? plain.split('.')[1].length : 0;
+  const value = (negative || sign === '-' || sign === '−' ? -n : n) * scale;
+  return { value, tolerance: (0.5 * Math.pow(10, -decimals) * scale) + 1e-9 * Math.max(1, Math.abs(value)) };
+}
+
+/**
+ * Whether a number column's raw values are something else than the numbers its texts show
+ * (more than half the rows disagree beyond rounding): a bin's index under the bin's start.
+ */
+export function valuesDisagreeWithText(samples: Array<{ text: string; value: unknown }>): boolean {
+  let compared = 0;
+  let off = 0;
+  for (const s of samples) {
+    if (typeof s.value !== 'number' || !s.text) continue;
+    const shown = numberInText(s.text);
+    if (!shown) return false; // a text that isn't a number: keep the raw values
+    compared++;
+    if (Math.abs(shown.value - s.value) > shown.tolerance) off++;
+    if (compared >= 200) break;
+  }
+  return compared > 0 && off * 2 > compared;
 }
 
 const NUMERIC_TYPES = new Set(['int', 'float']);
@@ -52,7 +100,11 @@ export function inferColumnFormat(dataType: string, samples: Array<{ text: strin
   if (!NUMERIC_TYPES.has(dataType) || present.length === 0 || !present.every((s) => typeof s.value === 'number')) {
     return { kind: 'text' };
   }
-  return { kind: 'number', excelFormat: inferNumberFormat(present.map((s) => s.text), dataType === 'int') };
+  return {
+    kind: 'number',
+    excelFormat: inferNumberFormat(present.map((s) => s.text), dataType === 'int'),
+    ...(valuesDisagreeWithText(present) ? { fromText: true } : {}),
+  };
 }
 
 const UNIT_SCALING: Record<string, string> = { K: ',', M: ',,', B: ',,,' };

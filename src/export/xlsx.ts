@@ -1,5 +1,5 @@
 import type { Workbook, Worksheet } from 'exceljs';
-import { cleanColumnName, inferColumnFormat, inferNumberStyle, numberStyleFormat, toExcelDate, withNegativeStyle, withZeroDash, type ColumnFormat } from '../report/columns';
+import { cleanColumnName, inferColumnFormat, inferNumberStyle, numberInText, valuesDisagreeWithText, numberStyleFormat, toExcelDate, withNegativeStyle, withZeroDash, type ColumnFormat } from '../report/columns';
 import { filtersForSheet, fingerprint, formatGenerated, REPORT_LOCALE, NO_FILTERS_TEXT, type ReportContext } from '../report/context';
 import { presetExcelFormat, presetKind } from '../report/formats';
 import { brandTextColor, contrastText, ZERO_DASH } from '../report/template';
@@ -622,7 +622,7 @@ function addSheetTab(ws: Worksheet, ctx: ReportContext, data: SheetData, logo?: 
     // template override (Phase 4c) wins over the format inferred from Tableau's text
     const override = c.preset && c.preset !== 'auto' ? presetExcelFormat(c.preset, c.symbol ?? '$') : undefined;
     const fmt: ColumnFormat = override
-      ? { kind: presetKind(c.preset!) === 'date' ? 'date' : 'number', excelFormat: override }
+      ? { kind: presetKind(c.preset!) === 'date' ? 'date' : 'number', excelFormat: override, ...(presetKind(c.preset!) !== 'date' && valuesDisagreeWithText(allRows.map((r) => r[i])) ? { fromText: true } : {}) }
       : inferColumnFormat(c.dataType, allRows.map((r) => r[i]));
     if (fmt.kind !== 'number' || !fmt.excelFormat) return fmt;
     const negatives = withNegativeStyle(fmt.excelFormat, ctx.negatives);
@@ -882,6 +882,8 @@ function excelValue(value: unknown, text: string, fmt: ColumnFormat): string | n
   if (value === null) return null; // blank instead of Tableau's "Null"
   switch (fmt.kind) {
     case 'number':
+      // a bin: the bin's start shown in the text, not its index (still a real number)
+      if (fmt.fromText) return numberInText(text)?.value ?? text;
       return typeof value === 'number' ? value : text;
     case 'date':
       return toExcelDate(value) ?? text;

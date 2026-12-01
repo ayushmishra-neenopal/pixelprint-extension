@@ -188,6 +188,17 @@ function treemapSheet(): Sheet {
   return { name: '21 Treemap', columns, rows, filters: [], spec };
 }
 
+/** Histogram on a bin field (as the sample workbook's "27 Continuous Histogram"): Tableau sends a BIN's
+ *  index as its value (10, 9 … 0) and the bin's start as its text (27, 24 … 0). */
+function binSheet(): Sheet {
+  const columns = [col('Quantity (bin)', 'none:Quantity (bin):ok', 'int', 0), col('CNT(Quantity)', 'cnt:Quantity:qk', 'int', 1)];
+  const starts = [27, 24, 22, 19, 16, 14, 11, 8, 5, 3, 0];
+  const counts = [24, 72, 72, 72, 48, 72, 72, 48, 75, 75, 50];
+  const rows: Value[][] = starts.map((start, i) => [v(10 - i, String(start)), v(counts[i], String(counts[i]))]);
+  const spec = { rowFields: [field(columns[1], 'measure', true)], columnFields: [field(columns[0], 'dimension', false)], marksSpecifications: [{ primitiveType: 'bar', encodings: [] }], activeMarksSpecificationIndex: 0 };
+  return { name: '27 Continuous Histogram', columns, rows, filters: [], spec };
+}
+
 /** Scatter plot (Superstore-like): SUM(Sales) on Columns, SUM(Profit) on Rows, Category on Colour, Sub-Category on Detail. */
 function scatterSheet(): Sheet {
   const columns = [col('Category', 'none:Category:nk', 'string', 0), col('Sub-Category', 'none:Sub-Category:nk', 'string', 1), col('SUM(Sales)', 'sum:Sales:qk', 'float', 2), col('SUM(Profit)', 'sum:Profit:qk', 'float', 3)];
@@ -294,6 +305,7 @@ export function installMock(): void {
     stackSheet(),
     treemapSheet(),
     scatterSheet(),
+    binSheet(),
     densitySheet(),
     crossSheet('Sales by Segment and Region', 'Sales', [[47725, 47490, 48675, 47300], [54100, 54860, 54340, 55100], [49875, 50300, 48785, 50350]], false),
     crossSheet('Profit Highlight Table', 'Profit', [[5228, 4786, 4561, 4468], [5890, 5708, 5573, 5539], [5325, 5490, 4970, 4572]], true),
