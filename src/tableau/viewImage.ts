@@ -22,6 +22,21 @@ function warn(message: string): void {
 }
 
 /** The worksheet as Tableau draws it, or undefined when the helper isn't running or can't get it. */
+/**
+ * The open workbook's name, from Tableau Desktop through the helper (the Extensions API has no
+ * workbook name). undefined when the helper isn't running or Tableau doesn't answer in time.
+ */
+export async function workbookName(): Promise<string | undefined> {
+  try {
+    const response = await fetch(`${HELPER}/api/status`, { headers: { 'X-PixelPrint-Request': '1' }, signal: AbortSignal.timeout(4000) });
+    if (!response.ok) return undefined;
+    const data = (await response.json()) as { workbook?: string };
+    return data.workbook?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function captureSheet(sheet: string): Promise<SheetImage | undefined> {
   if (Date.now() - downSince < RETRY_AFTER) return undefined;
   let response: Response;

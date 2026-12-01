@@ -1,5 +1,8 @@
 import type { Dashboard, Worksheet } from '@tableau/extensions-api-types';
 import './style.css';
+import './app/theme.css';
+import { addBrandMark } from './app/brandMark';
+import { fitWindowToScreen } from './app/fitWindow';
 import { downloadViaBlobLink, timestamp } from './download';
 import { buildCsvExport, safeFileName } from './export/csv';
 import type { PdfOptions } from './export/pdf';
@@ -30,12 +33,14 @@ import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
 import { readSheetSpec, type SheetSpec } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
+import { workbookName } from './tableau/viewImage';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
 import { friendlyError, startProgress, toast } from './ui/feedback';
 import { icon, iconEl } from './ui/icons';
 import { FORMATS, setupExportMenu, setupSizeModes, type ReportFormat } from './ui/panelChrome';
 import { setupGuide } from './ui/guide';
+import { addRecentFile, reopenEntry, showEntry, signOutInZone, type FrameControl, type WindowScreen } from './app/entry';
 
 const PREVIEW_ROWS = 200; // enough to see 5b colours on chart sheets whose first rows are another mark layer; the box scrolls
 const CHART_PREVIEW_ROWS = 5000; // 5c: rows read for a sheet's chart preview (exports read every row)
@@ -57,6 +62,109 @@ let lastCompat: CompatReport | undefined;
 
 const isAuthoring = () => tableau.extensions.environment?.mode === 'authoring';
 
+/** This page is the big PixelPrint window (index.html?window), not the dashboard area. */
+const IN_WINDOW = new URLSearchParams(location.search).has('window');
+/** The name given at "Create report": the report's name in the panel and its exported files' names. */
+let reportName: string | undefined;
+
+/** "Create report" suggests the Tableau workbook's name + "_pixel_perfect" (the dashboard's, without the helper). */
+async function suggestReportName(fallback: string): Promise<{ name: string; from: 'workbook' | 'dashboard' }> {
+  const workbook = await workbookName();
+  const base = (workbook ?? fallback)
+    .replace(/\.(twbx?)$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, '_');
+  return { name: `${base || 'Report'}_pixel_perfect`, from: workbook ? 'workbook' : 'dashboard' };
+}
+/**
+ * The PixelPrint window's size, from the user's own screen (Tableau's window can't be resized by
+ * hand, so it opens at a size that fits): about 85% of the screen, so Tableau stays visible around
+ * it; never cramped (1024 × 680, where the report panel and Home still lay out comfortably) and
+ * never oversized (1440 × 920: wider only stretches the lines). A screen smaller than that gets
+ * nearly all of it.
+ */
+function windowSize(): { width: number; height: number } {
+  // Tableau's own browser may report the screen in real pixels while Tableau scales the window by
+  // the Windows display scaling (125% on most laptops): so the screen is counted at 125% or more
+  const scale = Math.max(window.devicePixelRatio || 1, 1.25);
+  const availW = (screen.availWidth || 1366) / scale;
+  const availH = (screen.availHeight || 728) / scale;
+  const width = Math.round(Math.min(availW - 40, Math.max(960, Math.min(1440, availW * 0.88))));
+  // Tableau adds its title bar (about 32 px) on top of this height
+  const height = Math.round(Math.min(availH - 60, Math.max(560, Math.min(880, availH * 0.9 - 40))));
+  return { width, height };
+}
+let windowOpen = false;
+
+/**
+ * The dashboard area opens the big PixelPrint window: the same page, as a Tableau popup.
+ * Tableau's "window" style (Tableau 2022.4+): a window of its own that the user can resize
+ * (and move), and the dashboard's filters stay usable while it's open (exports read them).
+ * The extension can only suggest its first size; the user adjusts it from there.
+ */
+async function openWindow(screen: WindowScreen = 'home'): Promise<void> {
+  const email = signedInEmail();
+  if (IN_WINDOW || !email) return;
+  if (windowOpen) {
+    toast('info', 'PixelPrint is already open', 'Its window is open: switch to it, or close it to open another screen.');
+    return;
+  }
+  windowOpen = true;
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('window', '1');
+    const size = windowSize();
+    url.searchParams.set('asked', `${size.width}x${size.height}`);
+    const reply = await tableau.extensions.ui.displayDialogAsync(url.href, JSON.stringify({ email, screen }), { ...size, dialogStyle: tableau.DialogStyle.Window });
+    const result = JSON.parse(reply || '{}') as { action?: string };
+    if (result.action === 'signout') signOutInZone();
+  } catch (err) {
+    log(`PixelPrint window closed (${errorText(err)})`); // closed with Tableau's own button
+  } finally {
+    windowOpen = false;
+  }
+}
+
+/** Who signed in (the entry screens keep it for this session). */
+function signedInEmail(): string {
+  try {
+    return sessionStorage.getItem('pixelprint.signedIn') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * A page shown on top of this one, for the PixelPrint window (Tableau shows one popup at a time):
+ * Configure opens here. It talks to us as it would to Tableau's dialog, through the bridge
+ * dialog.ts looks for on its parent.
+ */
+function showInPage(url: string, payload: string, width: number, height: number): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const overlay = Object.assign(document.createElement('div'), { className: 'pp-inpage' });
+    const frame = Object.assign(document.createElement('iframe'), { src: url, title: 'Configure report' });
+    frame.style.cssText = `width:min(${width}px,96vw);height:min(${height}px,94vh)`;
+    const done = () => {
+      overlay.remove();
+      delete (window as unknown as Record<string, unknown>).__pixelprintMockDialog;
+    };
+    (window as unknown as Record<string, unknown>).__pixelprintMockDialog = {
+      payload,
+      close: (result: string) => {
+        done();
+        resolve(result);
+      },
+      cancel: () => {
+        done();
+        reject(new Error('Closed'));
+      },
+    };
+    overlay.appendChild(frame);
+    document.body.appendChild(overlay);
+  });
+}
+
 async function start(): Promise<void> {
   // Development only: ?mock replaces Tableau with a fake dashboard (src/dev/mockTableau.ts).
   // `npm run build` has DEV false and MODE 'production', so the mock never ships; the
@@ -64,7 +172,7 @@ async function start(): Promise<void> {
   if ((import.meta.env.DEV || import.meta.env.MODE === 'mocktest') && new URLSearchParams(location.search).has('mock'))
     (await import('./dev/mockTableau')).installMock();
 
-  document.getElementById('brand')!.prepend(iconEl('page'));
+  addBrandMark(document.getElementById('brand')!);
   document.getElementById('configure')!.innerHTML = icon('settings');
   document.getElementById('refresh')!.innerHTML = icon('refresh');
   // the filters fold to one line in a short zone; the log says which layout and why (a viewer's
@@ -91,9 +199,22 @@ async function start(): Promise<void> {
     return;
   }
 
+  let windowPayload = '';
   try {
-    // 'configure' is wired to the "Configure…" menu item declared in the .trex <context-menu>.
-    await tableau.extensions.initializeAsync({ configure: openConfigure });
+    if (IN_WINDOW) {
+      // the big PixelPrint window, opened from the dashboard area after sign-in: Tableau gives it
+      // the dashboard too (sheets, filters, settings), so the whole panel runs here
+      windowPayload = await tableau.extensions.initializeDialogAsync();
+    } else {
+      // 'configure' is wired to the "Configure…" menu item declared in the .trex <context-menu>:
+      // it opens the PixelPrint window (when signed in), where Configure is
+      await tableau.extensions.initializeAsync({
+        configure: () => {
+          void openWindow('create');
+          return {};
+        },
+      });
+    }
   } catch (err) {
     // Expected when the page is opened directly in a browser instead of inside a dashboard.
     setStatus('Not running inside Tableau', 'warn');
@@ -113,6 +234,42 @@ async function start(): Promise<void> {
     showPanelMessage('No dashboard found', 'Add PixelPrint to a dashboard (not a worksheet), then reload it.');
     return;
   }
+
+  // the dashboard area: the landing page and sign-in (UI only for now), then a card that opens
+  // the big PixelPrint window. The window: Home, then the export panel (all of PixelPrint).
+  if (IN_WINDOW) {
+    let email = '';
+    let screen: WindowScreen = 'home';
+    try {
+      const sent = JSON.parse(windowPayload || '{}') as { email?: string; screen?: WindowScreen };
+      email = sent.email ?? '';
+      screen = sent.screen ?? 'home';
+    } catch {
+      email = '';
+    }
+    document.body.classList.add('in-window');
+    fitWindowToScreen();
+    showEntry({
+      mode: 'window',
+      dashboard: dashboard.name,
+      email,
+      screen,
+      onOpenPanel: (name) => {
+        reportName = name;
+        log(name ? `Creating report "${name}"` : 'Export panel opened from Home');
+        updateReportLine();
+      },
+      suggestReportName: () => suggestReportName(dashboard?.name ?? ''),
+      onSignOut: () => tableau.extensions.ui.closeDialog(JSON.stringify({ action: 'signout' })),
+    });
+  } else {
+    // the toolbar: each action opens the window at its screen; recent files below
+    showEntry({ mode: 'zone', dashboard: dashboard.name, onOpenPanel: () => undefined, onOpenWindow: (s) => void openWindow(s), frame: dashboardFrame(dashboard) });
+  }
+  const homeButton = document.getElementById('home') as HTMLButtonElement;
+  homeButton.innerHTML = '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/></svg>';
+  homeButton.hidden = false;
+  homeButton.addEventListener('click', reopenEntry);
 
   renderEnvironment();
   exportMenu = setupExportMenu((f) => void exportReport(f));
@@ -252,7 +409,7 @@ function updateReportLine(): void {
   if (!dashboard) return;
   const total = dashboard.worksheets.length;
   const ticked = dashboard.worksheets.filter((w) => includeInReport.get(w.name)).length;
-  document.getElementById('report-line')!.textContent = template?.title.trim() || dashboard.name;
+  document.getElementById('report-line')!.textContent = reportName || template?.title.trim() || dashboard.name;
   const size = (document.getElementById('page-size') as HTMLSelectElement).selectedOptions[0]?.textContent ?? '';
   const orient = (document.getElementById('orientation') as HTMLSelectElement).value;
   document.getElementById('report-sub')!.textContent = `${ticked} of ${total} sheet${total === 1 ? '' : 's'} in the report, ${size} ${orient === 'auto' ? '' : orient}`.trim();
@@ -523,6 +680,60 @@ function setBusy(on: boolean): void {
 }
 
 /** Every format in the Export menu: read the ticked sheets + current filters/parameters, check, build, download. */
+/**
+ * PixelPrint's own area on the dashboard. Tableau moves and resizes only floating objects
+ * (Tableau 2021.4+); a tiled one is sized by the dashboard's layout, so there minimize only
+ * collapses PixelPrint's content.
+ */
+function dashboardFrame(dashboard: Dashboard): FrameControl {
+  const SIZES = { S: [420, 320], M: [640, 480], L: [900, 640] } as const;
+  const MINI = [420, 56] as const;
+  const RESTORE_KEY = 'pixelprint.restoreSize';
+  const self = () => {
+    try {
+      const id = tableau.extensions.dashboardObjectId;
+      return typeof id === 'number' ? dashboard.getDashboardObjectById(id) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const place = async (width: number, height: number) => {
+    const me = self();
+    if (!me?.isFloating) return;
+    try {
+      await dashboard.moveAndResizeDashboardObjectsAsync([{ dashboardObjectID: me.id, x: me.position.x, y: me.position.y, width, height }]);
+    } catch (err) {
+      log(`Resize failed: ${errorText(err)}`, 'warn');
+      toast('warn', "Couldn't resize PixelPrint", 'This Tableau version may not let extensions resize themselves.');
+    }
+  };
+  return {
+    floating: () => self()?.isFloating === true,
+    async minimize(on) {
+      const me = self();
+      if (!me?.isFloating) return;
+      if (on) {
+        try {
+          localStorage.setItem(RESTORE_KEY, JSON.stringify([me.size.width, me.size.height]));
+        } catch {
+          // restores to Medium instead
+        }
+        await place(...MINI);
+      } else {
+        let size: [number, number] = [SIZES.M[0], SIZES.M[1]];
+        try {
+          const kept = JSON.parse(localStorage.getItem(RESTORE_KEY) ?? 'null') as [number, number] | null;
+          if (kept && kept[1] > MINI[1]) size = kept;
+        } catch {
+          // Medium
+        }
+        await place(...size);
+      }
+    },
+    resize: (size) => place(SIZES[size][0], SIZES[size][1]),
+  };
+}
+
 async function exportReport(format: ReportFormat): Promise<void> {
   if (!dashboard || busy) return;
   const label = FORMATS[format].label;
@@ -577,12 +788,12 @@ async function exportReport(format: ReportFormat): Promise<void> {
     const rows = data.reduce((n, d) => n + d.rows.length, 0);
     progress.step(`Building the ${label} file${format === 'csv' && data.length > 1 ? 's' : ''} (${rows.toLocaleString()} rows)…`);
     await new Promise((r) => setTimeout(r, 0)); // let the status paint before heavy work
-    let fileName = `${safeFileName(ctx.title)} ${timestamp()}.${format}`;
+    let fileName = `${safeFileName(reportName || ctx.title)} ${timestamp()}.${format}`;
     let summary: string;
     if (format === 'csv') {
       // 6a: plain rows (column settings applied, no groups or totals); one sheet → .csv, several → .zip
       const { blob, zip } = await buildCsvExport(data);
-      if (!zip) fileName = `${safeFileName(data[0].displayName ?? data[0].sheet)} ${timestamp()}.csv`;
+      if (!zip) fileName = `${safeFileName(reportName || data[0].displayName || data[0].sheet)} ${timestamp()}.csv`;
       else fileName = fileName.replace(/\.csv$/, '.zip');
       downloadViaBlobLink(blob, fileName, zip ? 'application/zip' : 'text/csv');
       summary = zip
@@ -623,6 +834,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
     const ms = Math.round(performance.now() - started);
     log(`${label} "${fileName}": ${summary}, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
     toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
+    addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary: summary.split('. ')[0] });
     const warn = issues.find((i) => i.level === 'warn');
     if (warn) toast('warn', 'Worth a look', warn.message);
     setStatus('Ready', 'ok');
@@ -874,12 +1086,17 @@ async function openConfigure(): Promise<void> {
   let result: ConfigureResult;
   try {
     // Next to index.html, wherever it's hosted (a GitHub Pages sub-folder has no dialog.html at the origin root).
-    const dialogUrl = new URL('dialog.html', window.location.href).href;
-    const reply = await tableau.extensions.ui.displayDialogAsync(dialogUrl, JSON.stringify(request), {
-      width: 1100,
-      height: 780,
-      dialogStyle: tableau.DialogStyle.Modal,
-    });
+    const dialogUrl = new URL('dialog.html', window.location.href);
+    dialogUrl.search = new URLSearchParams(location.search).has('mock') ? '?mock' : '';
+    // inside the PixelPrint window (itself a Tableau popup, and Tableau shows one at a time),
+    // Configure opens on top of the window's page instead
+    const reply = IN_WINDOW
+      ? await showInPage(dialogUrl.href, JSON.stringify(request), 1100, 780)
+      : await tableau.extensions.ui.displayDialogAsync(dialogUrl.href, JSON.stringify(request), {
+          width: 1100,
+          height: 780,
+          dialogStyle: tableau.DialogStyle.Modal,
+        });
     result = JSON.parse(reply) as ConfigureResult;
   } catch (err) {
     // Closing the dialog with its own X button rejects the promise: treat as cancel.

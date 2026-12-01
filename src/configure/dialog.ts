@@ -1,5 +1,7 @@
 import type {} from '@tableau/extensions-api-types'; // declares the global `tableau`
 import '../style.css';
+import '../app/theme.css';
+import { addBrandMark } from '../app/brandMark';
 import { errorText, setStatus } from '../log';
 import { cleanColumnName } from '../report/columns';
 import { PRESETS, type FormatPreset } from '../report/formats';
@@ -59,10 +61,12 @@ const mockBridge = ((): MockBridge | null => {
 })();
 
 async function start(): Promise<void> {
-  document.getElementById('brand')!.prepend(iconEl('page'));
+  addBrandMark(document.getElementById('brand')!);
   if (mockBridge) {
     request = JSON.parse(mockBridge.payload) as ConfigureRequest;
-    setStatus('Mock dashboard (development)', 'warn');
+    // opened by a page (the mock, or the PixelPrint window, which shows Configure on top of itself)
+    if (new URLSearchParams(location.search).has('mock')) setStatus('Mock dashboard (development)', 'warn');
+    else setStatus('Ready', 'ok');
   } else {
     try {
       const payload = await tableau.extensions.initializeDialogAsync();
