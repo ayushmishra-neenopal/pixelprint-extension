@@ -330,19 +330,69 @@ export function installMock(): void {
   let settings = load();
   let configure: (() => unknown) | undefined;
 
+  // the page that opened this one as a popup window (the mock draws popups as an iframe overlay)
+  type Bridge = { payload: string; close(result: string): void; cancel(): void };
+  const opener = (): Bridge | undefined => {
+    try {
+      return window.parent !== window ? (window.parent as unknown as { __pixelprintMockDialog?: Bridge }).__pixelprintMockDialog : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // PixelPrint's own object on the dashboard: tiled, or floating with ?floating (then it can resize)
+  const floating = params.has('floating');
+  const self = {
+    id: 99,
+    type: 'extension',
+    name: 'PixelPrint',
+    isFloating: floating,
+    isVisible: true,
+    // tiled: a strip across the top of the 1200 × 800 dashboard (a common place for an extension)
+    position: floating ? { x: 24, y: 24 } : { x: 0, y: 0 },
+    size: floating ? { width: 640, height: 480 } : { width: 1200, height: 140 },
+  };
+  const showMockFrame = () => {
+    const el = document.getElementById('pp-entry');
+    if (!el || !self.isFloating) return;
+    Object.assign(el.style, { left: `${self.position.x}px`, top: `${self.position.y}px`, right: 'auto', bottom: 'auto', width: `${self.size.width}px`, height: `${self.size.height}px`, outline: '2px dashed #2f80ed', outlineOffset: '0' });
+  };
+  if (floating) new MutationObserver(showMockFrame).observe(document.body, { childList: true });
   const extensions = {
     async initializeAsync(opts?: { configure?: () => unknown }) {
       configure = opts?.configure;
       await delay(150);
     },
+    /** As Tableau: a popup window gets the dashboard too, plus what its opener sent it. */
+    async initializeDialogAsync() {
+      await delay(150);
+      return opener()?.payload ?? '';
+    },
     createVizImageAsync: mockVizImage,
+    dashboardObjectId: self.id,
     environment: { mode, context: 'desktop', apiVersion: '1.17.0 (mock)', tableauVersion: 'mock', operatingSystem: 'windows', locale: 'en-us' },
     dashboardContent: {
       dashboard: {
         name: 'Closing Ledger Balances and Daily Cashflow',
         worksheets,
-        objects: worksheets.map((w, i) => ({ id: 10 + i, type: 'worksheet', worksheet: w, name: w.name })),
+        objects: [...worksheets.map((w, i) => ({ id: 10 + i, type: 'worksheet', worksheet: w, name: w.name })), self],
         getParametersAsync: async () => [parameter],
+        getDashboardObjectById: (id: number) => (id === self.id ? self : undefined),
+        size: { width: 1200, height: 800 },
+        async setDashboardObjectVisibilityAsync(map: Map<number, string>) {
+          await delay(60);
+          for (const [id, v] of map) if (id === self.id) self.isVisible = v !== 'hide';
+        },
+        /** As Tableau 2021.4+: floating objects only. The mock sizes the PixelPrint screens to show it. */
+        async moveAndResizeDashboardObjectsAsync(updates: { dashboardObjectID: number; x: number; y: number; width: number; height: number }[]) {
+          await delay(120);
+          for (const u of updates) {
+            if (u.dashboardObjectID !== self.id) continue;
+            if (!self.isFloating) throw new Error('Only floating dashboard objects can be moved or resized');
+            self.position = { x: u.x, y: u.y };
+            self.size = { width: u.width, height: u.height };
+            showMockFrame();
+          }
+        },
       },
     },
     settings: {
@@ -360,15 +410,48 @@ export function installMock(): void {
       },
     },
     ui: {
-      displayDialogAsync: (url: string, payload: string, opts: { width?: number; height?: number }) =>
+      displayDialogAsync: (url: string, payload: string, opts: { width?: number; height?: number; dialogStyle?: string }) =>
         new Promise<string>((resolve, reject) => {
           const overlay = document.createElement('div');
           overlay.style.cssText = 'position:fixed;inset:0;background:rgba(31,41,51,.45);z-index:100;display:grid;place-items:center';
           const frame = document.createElement('iframe');
           frame.src = url;
           frame.title = 'Configure report';
-          frame.style.cssText = `width:min(${opts.width ?? 940}px,96vw);height:min(${opts.height ?? 720}px,94vh);border:0;border-radius:6px;background:#fff;box-shadow:0 10px 40px rgba(0,0,0,.3)`;
-          overlay.appendChild(frame);
+          // as Tableau: the suggested size, fitted to the screen; a "window" style popup the user can resize (drag its corner)
+          const box = document.createElement('div');
+          const resizable = (opts.dialogStyle ?? 'window') === 'window';
+          box.style.cssText = `position:relative;width:min(${opts.width ?? 940}px,96vw);height:min(${opts.height ?? 720}px,94vh);border-radius:6px;background:#fff;box-shadow:0 10px 40px rgba(0,0,0,.3);overflow:hidden`;
+          frame.style.cssText = 'display:block;width:100%;height:100%;border:0';
+          box.appendChild(frame);
+          if (resizable) {
+            const grip = Object.assign(document.createElement('div'), { title: 'Drag to resize' });
+            grip.style.cssText = 'position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;z-index:1;background:linear-gradient(135deg,transparent 50%,#9aa8b8 50%,#9aa8b8 60%,transparent 60%,transparent 70%,#9aa8b8 70%,#9aa8b8 80%,transparent 80%)';
+            grip.addEventListener('pointerdown', (e) => {
+              e.preventDefault();
+              grip.setPointerCapture(e.pointerId);
+              const start = { x: e.clientX, y: e.clientY, w: box.offsetWidth, h: box.offsetHeight };
+              frame.style.pointerEvents = 'none';
+              const move = (m: PointerEvent) => {
+                // the box is centred: both edges move, so twice the pointer's travel
+                box.style.width = `${Math.min(innerWidth, Math.max(360, start.w + 2 * (m.clientX - start.x)))}px`;
+                box.style.height = `${Math.min(innerHeight, Math.max(240, start.h + 2 * (m.clientY - start.y)))}px`;
+              };
+              const up = () => {
+                frame.style.pointerEvents = '';
+                grip.removeEventListener('pointermove', move);
+                grip.removeEventListener('pointerup', up);
+              };
+              grip.addEventListener('pointermove', move);
+              grip.addEventListener('pointerup', up);
+            });
+            box.appendChild(grip);
+          }
+          overlay.appendChild(box);
+          // as Tableau's window frame: a close button outside the page
+          const x = Object.assign(document.createElement('button'), { type: 'button', textContent: '✕', title: 'Close (Tableau’s window button)' });
+          x.style.cssText = 'position:absolute;top:8px;right:10px;width:30px;height:30px;border-radius:50%;border:0;background:#fff;cursor:pointer;font-size:14px;box-shadow:0 2px 8px rgba(0,0,0,.3)';
+          x.addEventListener('click', () => (window as unknown as { __pixelprintMockDialog: Bridge }).__pixelprintMockDialog.cancel());
+          overlay.appendChild(x);
           document.body.appendChild(overlay);
           (window as unknown as Record<string, unknown>).__pixelprintMockDialog = {
             payload,
@@ -382,6 +465,8 @@ export function installMock(): void {
             },
           };
         }),
+      /** As Tableau: a popup closes itself with a result for its opener. */
+      closeDialog: (result: string) => opener()?.close(result),
     },
   };
   // keep Tableau's enums (FilterType, TableauEventType, DialogStyle…) from the real library

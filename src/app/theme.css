@@ -1,0 +1,214 @@
+/* The landing page's look (src/app/entry.css) for the existing screens: the export panel
+   (index.html) and the Configure dialog (dialog.html). Only how they look changes; every id,
+   control and behaviour stays. The app's chrome uses fixed PixelPrint colours (navy + blue);
+   the report's brand colour (--accent) still dresses the report previews (Proof, charts). */
+
+:root {
+  --pp-navy: #0b2a4a;
+  --pp-navy-2: #133a63;
+  --pp-blue: #2f80ed;
+  --pp-blue-2: #1f66c9;
+  --pp-blue-soft: #eaf2fd;
+  --pp-bg: #f4f7fb;
+  --pp-line: #dde4ee;
+  --pp-ink: #13213b;
+  --pp-muted: #5d6c83;
+  --pp-card-shadow: 0 1px 2px rgba(16, 35, 64, 0.05), 0 6px 18px rgba(16, 35, 64, 0.06);
+  --pp-ring: 0 0 0 3px rgba(47, 128, 237, 0.18);
+}
+
+/* ---------- shared: buttons, fields, the logo ---------- */
+body.panel,
+body.dialog { background: var(--pp-bg); color: var(--pp-ink); }
+body.panel button,
+body.dialog button { border-radius: 8px; border-color: #cfd8e4; }
+body.panel button:hover:not(:disabled),
+body.dialog button:hover:not(:disabled) { border-color: #a9b8cb; background-color: #f7f9fc; }
+body.panel button.primary,
+body.dialog button.primary { background: var(--pp-navy); border-color: var(--pp-navy); color: #fff; }
+body.panel button.primary:hover:not(:disabled),
+body.dialog button.primary:hover:not(:disabled) { background: var(--pp-navy-2); border-color: var(--pp-navy-2); }
+body.panel button.ghost,
+body.dialog button.ghost { border-color: transparent; background: transparent; }
+body.panel select,
+body.panel input[type='text'],
+body.dialog select,
+body.dialog input[type='text'],
+body.dialog textarea { border-radius: 8px; border-color: #cfd8e4; padding: 5px 9px; min-height: 32px; }
+body.panel select:focus,
+body.dialog select:focus,
+body.dialog input[type='text']:focus,
+body.dialog textarea:focus { outline: 0; border-color: var(--pp-blue); box-shadow: var(--pp-ring); }
+body.panel input[type='checkbox'],
+body.dialog input[type='checkbox'],
+body.dialog input[type='radio'] { accent-color: var(--pp-blue); width: 16px; height: 16px; }
+body.panel :focus-visible,
+body.dialog :focus-visible { box-shadow: var(--pp-ring); border-radius: 8px; }
+
+.pe-mark { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: linear-gradient(145deg, #4c9bff, #2f80ed); flex: none; }
+.pe-mark svg { width: 16px; height: 16px; fill: #fff; stroke: none; }
+.brand .pe-mark ~ .icon { display: none; }
+
+/* a status line on the navy bars */
+.topbar .status,
+.dialog-title .status { color: #d4e1f2; }
+.topbar .status.error,
+.dialog-title .status.error { color: #ffb4ab; }
+
+/* ================================================================
+   Export panel
+   ================================================================ */
+body.panel .topbar { background: var(--pp-navy); border-bottom: 0; padding: 9px 14px; gap: 10px; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
+body.panel .brand { color: #fff; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+body.panel .topbar button.ghost { color: #dbe7f6; }
+body.panel .topbar button.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); color: #fff; }
+body.panel .split > button { background: var(--pp-blue); border-color: var(--pp-blue); color: #fff; font-weight: 600; min-height: 32px; }
+body.panel .split > button:hover:not(:disabled) { background: var(--pp-blue-2); border-color: var(--pp-blue-2); }
+body.panel .split > button:first-child { padding: 0 14px; }
+body.panel .split > button.split-more { border-left: 1px solid rgba(255, 255, 255, 0.4); }
+body.panel .menu { border-radius: 12px; border-color: var(--pp-line); padding: 6px; }
+body.panel .menu [role='menuitem'] { border-radius: 8px; padding: 8px 10px; }
+body.panel .menu [role='menuitem'] .icon { color: var(--pp-blue-2); }
+body.panel .menu [role='menuitem']:hover,
+body.panel .menu [role='menuitem']:focus-visible { background: var(--pp-blue-soft); }
+body.panel .progress { background: var(--pp-blue-soft); top: 50px; }
+body.panel .progress .track::before { background: var(--pp-blue); }
+
+body.panel main.panel-body { padding: 14px 16px 20px; }
+body.panel .report-line { font-size: 20px; font-weight: 800; color: var(--pp-navy); letter-spacing: -0.015em; margin: 6px 0 2px; }
+body.panel .report-sub { color: var(--pp-muted); font-size: 13px; margin-bottom: 14px; }
+
+/* every section is a white card */
+body.panel main.panel-body > section:not(.compat),
+body.panel main.panel-body > details {
+  background: #fff;
+  border: 1px solid var(--pp-line);
+  border-radius: 12px;
+  box-shadow: var(--pp-card-shadow);
+  padding: 12px 16px 14px;
+  margin: 0 0 14px;
+}
+body.panel main.panel-body h2 { font-size: 14px; font-weight: 700; color: var(--pp-navy); margin: 2px 0 10px; }
+body.panel .compat { border-radius: 12px; border-left-width: 4px; padding: 10px 16px; margin: 0 0 14px; }
+
+/* the sheet list */
+body.panel .sheet-list { border-top: 0; }
+body.panel .sheet-row { border-bottom: 1px solid #edf1f6; border-radius: 8px; }
+body.panel .sheet-row:last-child { border-bottom: 0; }
+body.panel .sheet-head { padding: 9px 8px; border-radius: 8px; }
+body.panel .sheet-head:hover { background: #f5f8fc; }
+body.panel .sheet-name { font-weight: 600; color: var(--pp-ink); }
+body.panel .sheet-row.off .sheet-name { font-weight: 500; color: var(--pp-muted); }
+body.panel .sheet-meta { color: var(--pp-muted); }
+body.panel .sheet-tools button.ghost { color: var(--pp-blue-2); }
+body.panel .sheet-body { padding: 2px 8px 12px 33px; }
+body.panel .table-wrap { border-color: var(--pp-line); border-radius: 10px; }
+body.panel .preview th { background: #f3f6fa; color: var(--pp-muted); font-weight: 600; }
+body.panel .preview td { border-bottom-color: #eef2f7; }
+body.panel .preview-chart { border: 1px solid var(--pp-line); border-radius: 10px; padding: 10px; background: #fff; margin: 0 0 10px; }
+
+body.panel .page-options { color: var(--pp-muted); font-size: 13px; gap: 10px 18px; }
+body.panel .page-options label { color: var(--pp-ink); font-weight: 600; }
+body.panel .kv td { border-bottom-color: #eef2f7; padding: 5px 12px 5px 0; }
+body.panel #filters-block > summary h2 { margin-top: 2px; }
+body.panel .details { color: var(--pp-muted); border-top: 0; margin-top: 0; }
+body.panel .details > summary { color: var(--pp-navy); }
+body.panel .empty { border-radius: 10px; background: #fff; }
+
+body.panel .toast { border-radius: 12px; }
+body.panel .guide { border-radius: 0 0 12px 12px; }
+
+/* small zones: the same, tighter */
+body.panel[data-size='compact'] main.panel-body { padding: 10px 10px 14px; }
+body.panel[data-size='compact'] .report-line { font-size: 16px; }
+body.panel[data-size='compact'] main.panel-body > section:not(.compat),
+body.panel[data-size='compact'] main.panel-body > details { padding: 8px 12px 10px; margin-bottom: 10px; }
+body.panel[data-narrow] .sheet-meta { padding-left: 33px; }
+body.panel[data-size='tiny'] .topbar { background: var(--pp-navy); }
+
+/* Configure shown on top of the PixelPrint window (one Tableau popup at a time) */
+.pp-inpage { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(11, 42, 74, 0.45); }
+.pp-inpage iframe { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35); }
+
+/* ================================================================
+   Configure dialog
+   ================================================================ */
+body.dialog .dialog-head { background: #fff; padding: 0; border-bottom: 1px solid var(--pp-line); }
+body.dialog .dialog-title { background: var(--pp-navy); color: #fff; padding: 11px 20px; gap: 12px; }
+body.dialog .dialog-title .brand { color: #fff; font-size: 16px; font-weight: 700; }
+body.dialog .dialog-title button.ghost,
+body.dialog .help-toggle { color: #dbe7f6; }
+body.dialog .dialog-title button.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); color: #fff; }
+body.dialog .tabs { margin: 0; padding: 0 16px; gap: 4px; }
+body.dialog .tabs [role='tab'] { border-radius: 0; border: 0; border-bottom: 3px solid transparent; padding: 12px 14px 10px; min-height: 0; color: var(--pp-muted); font-weight: 600; background: none; }
+body.dialog .tabs [role='tab']:hover { color: var(--pp-ink); background: none; }
+body.dialog .tabs [role='tab'][aria-selected='true'] { color: var(--pp-blue-2); border-bottom-color: var(--pp-blue); }
+
+body.dialog .tab-panel { background: #fff; border: 1px solid var(--pp-line); border-radius: 12px; box-shadow: var(--pp-card-shadow); margin: 16px 20px; padding: 6px 24px 22px; overflow-x: auto; }
+body.dialog .tab-intro { color: var(--pp-muted); font-size: 13.5px; margin-top: 12px; }
+body.dialog h2 { font-size: 14px; font-weight: 700; color: var(--pp-navy); margin: 20px 0 10px; }
+body.dialog .fields label { color: var(--pp-muted); font-size: 12.5px; font-weight: 600; }
+body.dialog .fields label.inline { color: var(--pp-ink); font-weight: 400; }
+/* inside the dense tables (columns, rules, filters): compact fields, so labels stay readable */
+body.dialog .grid-table input[type='text'],
+body.dialog .grid-table select { padding: 3px 7px; min-height: 28px; border-radius: 6px; }
+body.dialog .grid-table.nested input[type='text']:not(.symbol):not(.rule-value):not(.chart-title-input) { min-width: 120px; }
+body.dialog .grid-table input.symbol { width: 52px; min-width: 0; }
+body.dialog .grid-table th { color: var(--pp-muted); background: #f6f8fb; padding: 7px 8px; }
+body.dialog .grid-table td { border-top-color: #edf1f6; padding: 6px 8px; }
+body.dialog .grid-table tr:hover > td { background: #fafcfe; }
+body.dialog .chart-box { border-radius: 10px; border-color: var(--pp-line); border-left: 3px solid var(--pp-blue); padding: 10px 12px 6px; }
+body.dialog .chart-box.is-off { border-left-color: var(--pp-line); }
+body.dialog .compat,
+body.dialog #fix-section { border-radius: 12px; }
+body.dialog .start-here { border-radius: 12px; margin: 16px 20px 0; }
+body.dialog .theme-option,
+body.dialog .preset-option { border-radius: 10px; }
+body.dialog .preset-option[aria-pressed='true'] { border-color: var(--pp-blue); box-shadow: var(--pp-ring); }
+body.dialog .proof-desk { border-radius: 12px; background: #e9eef4; }
+body.dialog .proof-pages button[aria-pressed='true'] { border-color: var(--pp-blue); background: var(--pp-blue-soft); color: var(--pp-blue-2); }
+
+body.dialog .dialog-actions { background: #fff; border-top: 1px solid var(--pp-line); padding: 12px 20px; box-shadow: 0 -2px 10px rgba(16, 35, 64, 0.05); }
+body.dialog .dialog-actions button { min-height: 36px; padding: 0 18px; font-weight: 600; }
+body.dialog .help-panel { border-radius: 12px 0 0 12px; }
+
+/* the PixelPrint window, when part of it is below the screen's edge (src/app/fitWindow.ts):
+   the page scrolls inside the part that shows, and everything pinned to the bottom moves up */
+html.pp-cut { height: calc(100vh - var(--pp-cut)); overflow: hidden; }
+html.pp-cut body { height: 100%; overflow: auto; }
+html.pp-cut .pp-entry,
+html.pp-cut .pp-inpage,
+html.pp-cut .guide { bottom: var(--pp-cut); }
+html.pp-cut .toasts { bottom: calc(12px + var(--pp-cut)); }
+
+/* the "Dashboard picture" row, first in the sheet list */
+body.panel .sheet-row.board-row { background: #f5f9ff; border: 1px dashed #c6dbf7; margin-bottom: 6px; }
+body.panel .sheet-row.board-row.off { background: transparent; border-color: #e3e9f1; }
+
+/* ---------- Build page: the visual cards (main.ts renderVisualCards) ---------- */
+body.panel .vis-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+body.panel .vis-head h2 { margin-bottom: 10px; }
+body.panel .vis-head .hint { margin: 0; }
+body.panel .vis-actions { margin-left: auto; display: flex; gap: 4px; }
+body.panel .vis-actions button { color: var(--pp-blue-2); font-weight: 600; }
+.vis-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.vis-card { display: flex; flex-direction: column; border: 1.5px solid var(--pp-line); border-radius: 12px; background: #fff; overflow: hidden; cursor: pointer; transition: border-color 0.12s, box-shadow 0.12s, transform 0.12s; }
+.vis-card:hover { border-color: #b8d2f5; box-shadow: 0 6px 18px rgba(16, 35, 64, 0.1); transform: translateY(-1px); }
+.vis-card.on { border-color: var(--pp-blue); box-shadow: var(--pp-ring); }
+.vis-card.board { grid-column: span 2; }
+.vis-thumb { aspect-ratio: 16 / 10; background: #f3f6fa; border-bottom: 1px solid var(--pp-line); display: grid; place-items: center; overflow: hidden; }
+.vis-card.board .vis-thumb { aspect-ratio: 32 / 10.6; }
+.vis-thumb img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.vis-ph { display: flex; flex-direction: column; align-items: center; gap: 6px; color: #9aa8b8; text-align: center; padding: 8px; }
+.vis-ph svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.vis-ph small { font-size: 11.5px; }
+.vis-body { display: flex; flex-direction: column; gap: 1px; padding: 9px 12px 2px; min-width: 0; }
+.vis-body b { font-size: 13.5px; color: var(--pp-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vis-body small { color: var(--pp-muted); font-size: 12px; }
+body.panel .vis-select { display: inline-flex; align-items: center; justify-content: center; gap: 6px; margin: 8px 12px 12px; min-height: 32px; border-radius: 8px; border: 1px solid #cdd7e4; background: #fff; color: var(--pp-ink); font-weight: 600; font-size: 13px; }
+body.panel .vis-select:hover:not(:disabled) { border-color: var(--pp-blue); color: var(--pp-blue-2); background: #fff; }
+body.panel .vis-card.on .vis-select { background: var(--pp-blue); border-color: var(--pp-blue); color: #fff; }
+.vis-select .icon { width: 15px; height: 15px; }
+body.panel[data-size='compact'] .vis-grid,
+body.panel[data-narrow] .vis-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+body.panel[data-narrow] .vis-card.board { grid-column: auto; }

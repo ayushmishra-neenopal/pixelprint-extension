@@ -14,8 +14,8 @@ const LARGE_FORM_ROWS = 200;
 export function checkBeforeRender(sheets: SheetData[], format: 'pdf' | 'xlsx' | 'docx' | 'pptx' | 'csv'): QualityIssue[] {
   const issues: QualityIssue[] = [];
   for (const s of sheets) {
-    if (s.columns.length === 0) issues.push({ level: 'warn', message: `"${s.sheet}" has no columns` });
-    else if (s.rows.length === 0) issues.push({ level: 'warn', message: `"${s.sheet}" has no rows for the current filters` });
+    if (s.columns.length === 0 && !s.chart?.picture) issues.push({ level: 'warn', message: `"${s.sheet}" has no columns` });
+    else if (s.rows.length === 0 && !s.chart?.picture) issues.push({ level: 'warn', message: `"${s.sheet}" has no rows for the current filters` });
     else {
       const emptyCols = s.columns.filter((_, i) => s.rows.every((r) => r[i]?.value === null)).map((c) => c.name);
       if (emptyCols.length > 0) issues.push({ level: 'warn', message: `"${s.sheet}": column(s) entirely empty: ${emptyCols.join(', ')}` });
