@@ -11,7 +11,6 @@ import { themeOf, type ReportTheme } from '../report/theme';
 import type { SheetChart } from '../charts/model';
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import type { Cell, SheetData } from '../tableau/sheets';
-import { fitText, type PlacedItem, type PlacedPlan } from './placed';
 
 export interface PdfOptions {
   pageSize: 'A4' | 'LETTER' | 'LEGAL';
@@ -32,7 +31,7 @@ const ZEBRA = '#F5F7FA';
  * parameters, then a table whose header row repeats on each page. Header/footer with
  * "Page X of Y" on every page. Values are printed exactly as Tableau formats them.
  */
-export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options: PdfOptions, placed?: PlacedPlan): Promise<PdfResult> {
+export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options: PdfOptions): Promise<PdfResult> {
   // Loaded on demand: pdfmake + its Roboto fonts are ~2 MB and only needed on export.
   const [{ default: pdfMake }, { default: vfs }] = await Promise.all([
     import('pdfmake/build/pdfmake'),
@@ -41,11 +40,7 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
   pdfMake.addVirtualFileSystem(vfs);
 
   // 5c: charts were drawn for this same layout (pageLayout) before the sheets got here
-  const flow = pageLayout(options, sheets);
-  // the report builder's pages: their own size and orientation ("Automatic" is landscape there)
-  const landscape = placed ? placed.geometry.landscape : flow.landscape;
-  const usableWidth = placed ? placed.geometry.usable.width : flow.usableWidth;
-  const usableHeight = flow.height - MARGIN.top - MARGIN.bottom;
+  const { landscape, usableWidth } = pageLayout(options, sheets);
 
   let pageCount = 0;
   const generated = formatGenerated(ctx);
@@ -66,7 +61,7 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
       author: 'PixelPrint',
       creator: 'PixelPrint',
       subject: ctx.filters.filter((f) => !f.isAll).map((f) => `${f.field}: ${f.description}`).join(' | ') || 'No filters',
-      keywords: fingerprint(ctx, placed ? placed.pages.flatMap((p) => p.items.map((it) => ({ sheet: it.data.sheet, rows: it.data.rows.length }))) : sheets.map((s) => ({ sheet: s.sheet, rows: s.rows.length }))),
+      keywords: fingerprint(ctx, sheets.map((s) => ({ sheet: s.sheet, rows: s.rows.length }))),
     },
     images: { logo: ctx.logo || `data:image/png;base64,${LOGO_PNG_BASE64}` },
     defaultStyle: { font: 'Roboto', fontSize: 9, color: '#1F2933' },
@@ -92,7 +87,7 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
               // Referenced by name from doc.images: embedded once, not once per page.
               ctx.logo ? { image: 'logo', fit: [120, 22], width: 'auto' } : { image: 'logo', width: 18 },
               { text: ctx.title, fontSize: 9, bold: true, color: ink, margin: [6, 4, 0, 0] },
-              { text: !placed && currentPage > firstReportPage ? 'continued' : '', fontSize: 8, color: MUTED, alignment: 'right', margin: [0, 5, 0, 0] },
+              { text: currentPage > firstReportPage ? 'continued' : '', fontSize: 8, color: MUTED, alignment: 'right', margin: [0, 5, 0, 0] },
             ],
           },
     footer: (currentPage: number, totalPages: number) => {
@@ -107,119 +102,15 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
         ],
       };
     },
-    content: placed
-      ? [...(cover ? coverPage(ctx, generated, usableWidth) : []), ...placedContent(ctx, placed, ink, theme.headerFill ? brand : undefined)]
-      : [
-          ...(cover ? coverPage(ctx, generated, usableWidth) : []),
-          ...(ctx.contents ? [contentsPage(ink)] : []),
-          ...sheets.flatMap((data, i) => sheetSection(ctx, data, generated, usableWidth, i > 0, i, usableHeight)),
-        ],
+    content: [
+      ...(cover ? coverPage(ctx, generated, usableWidth) : []),
+      ...(ctx.contents ? [contentsPage(ink)] : []),
+      ...sheets.flatMap((data, i) => sheetSection(ctx, data, generated, usableWidth, i > 0, i)),
+    ],
   };
 
   const blob = await pdfMake.createPdf(doc).getBlob();
   return { blob, pageCount };
-}
-
-/**
- * The report builder's pages: each visual at its place on the page (absolute positions), with its
- * heading. Tables show the rows that fit their box; the rest are on the continuation pages the
- * plan added after. Charts were drawn at their box's size (drawPlacedCharts).
- */
-function placedContent(ctx: ReportContext, plan: PlacedPlan, ink: string, headerFill: string | undefined): unknown[] {
-  const out: unknown[] = [];
-  plan.pages.forEach((page, i) => {
-    if (i > 0) out.push({ text: '', pageBreak: 'before' });
-    for (const item of page.items) {
-      out.push({ absolutePosition: { x: item.box.x, y: item.box.y }, columns: [{ width: item.box.width, stack: placedBlock(ctx, item, ink, headerFill) }] });
-    }
-  });
-  return out;
-}
-
-function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string, headerFill: string | undefined): unknown[] {
-  if (item.kind === 'text') return textPdf(item.text!);
-  const w = item.box.width;
-  const h = item.box.height - 15; // under the heading (HEAD_PT)
-  const rows =
-    item.kind === 'table' && item.rowsTotal && (item.continued || item.data.rows.length < item.rowsTotal)
-      ? `rows ${(item.rowsFrom ?? 0) + 1}–${(item.rowsFrom ?? 0) + item.data.rows.length} of ${item.rowsTotal.toLocaleString(REPORT_LOCALE)}`
-      : '';
-  const head = {
-    columns: [
-      { text: item.continued ? `${item.title} (continued)` : item.title, fontSize: 9, bold: true, color: ink, noWrap: true, width: '*' },
-      ...(rows ? [{ text: rows, fontSize: 7, color: MUTED, alignment: 'right', width: 'auto', margin: [6, 1.5, 0, 0] }] : []),
-    ],
-    margin: [0, 0, 0, 3.5],
-  };
-  if (item.kind === 'note') return [head, { text: item.note ?? '', style: 'meta', italics: true }];
-  if (item.kind === 'table') return [head, placedTable(ctx, styleNumbers(item.data, ctx), w, headerFill)];
-  const chart = item.data.chart!;
-  if (chart.model && chart.svg) return [head, { svg: chart.svg, fit: [w, h], options: { warningCallback: svgWarning } }];
-  if (!chart.model && chart.picture) {
-    const p = chart.picture;
-    return [
-      head,
-      p.captured && p.png ? { image: `data:image/png;base64,${p.png.base64}`, fit: [w, h] } : { svg: p.svg, fit: [w, h], options: { warningCallback: svgWarning } },
-    ];
-  }
-  if (!chart.model && chart.table) return [head, crossTablePdf({ ...chart.table, title: '' }, w)];
-  return [head, { text: `Chart not drawn: ${chart.problem ?? 'it could not be built'}`, style: 'meta', italics: true }];
-}
-
-/** A text box: its paragraphs (bullets in lists), runs bold / italic / underlined / coloured. */
-function textPdf(t: NonNullable<PlacedItem['text']>): unknown[] {
-  const runs = (p: (typeof t.paragraphs)[number]) =>
-    p.runs.length
-      ? p.runs.map((r) => ({ text: r.text, ...(r.bold ? { bold: true } : {}), ...(r.italic ? { italics: true } : {}), ...(r.underline ? { decoration: 'underline' } : {}), ...(r.color ? { color: r.color } : {}) }))
-      : [{ text: ' ' }];
-  const out: unknown[] = [];
-  let list: unknown[] | undefined;
-  for (const p of t.paragraphs) {
-    const para = { text: runs(p), alignment: p.align ?? 'left' };
-    if (p.bullet) {
-      if (!list) out.push({ ul: (list = []), fontSize: t.size, lineHeight: 1.15, margin: [0, 0, 0, 1] });
-      list.push(para);
-    } else {
-      list = undefined;
-      out.push({ ...para, fontSize: t.size, lineHeight: 1.15, margin: [0, 0, 0, 1] });
-    }
-  }
-  return out;
-}
-
-/** A placed table: one line per row (it must fit its box), the report's number style and colour rules. */
-function placedTable(ctx: ReportContext, data: SheetData, width: number, headerFill: string | undefined): unknown {
-  const headers = data.columns.map((c) => c.label ?? cleanColumnName(c.name));
-  const fontSize = 7.5;
-  const negativeRed = !!ctx.negativeRed;
-  const widths = columnWidths(headers, data, width, fontSize);
-  // headers wrap (two lines are kept for them); a value too long for its column ends with "…"
-  const head = headers.map((text, i) => ({ text, bold: true, alignment: data.rows.some((r) => typeof r[i]?.value === 'number') ? 'right' : 'left', ...(headerFill ? { fillColor: headerFill, color: contrastText(headerFill) } : {}) }));
-  const body = data.rows.map((r) => {
-    const rs = rowStyle(data.columns, r);
-    return r.map((cell, i) => {
-      const s = cellStyle(data.columns[i], cell, rs, negativeRed);
-      return {
-        text: fitText(cell?.text ?? '', widths[i], fontSize),
-        noWrap: true,
-        alignment: typeof cell?.value === 'number' ? 'right' : 'left',
-        ...(s?.color ? { color: s.color } : {}),
-        ...(s?.fill ? { fillColor: s.fill } : {}),
-        ...(s?.bold ? { bold: true } : {}),
-      };
-    });
-  });
-  return {
-    table: { headerRows: 1, widths, body: [head, ...body] },
-    fontSize,
-    layout: {
-      hLineWidth: (i: number) => (i === 1 ? 0.8 : 0.4),
-      vLineWidth: () => 0,
-      hLineColor: () => LINE,
-      paddingTop: () => 2.2,
-      paddingBottom: () => 2.2,
-    },
-  };
 }
 
 /** 5d: logo, title, subtitle, note and date on a page of its own. */
@@ -250,18 +141,8 @@ function contentsPage(brand: string): unknown {
   };
 }
 
-function sheetSection(ctx: ReportContext, data: SheetData, generated: string, usableWidth: number, newPage: boolean, index: number, usableHeight = 700): unknown[] {
+function sheetSection(ctx: ReportContext, data: SheetData, generated: string, usableWidth: number, newPage: boolean, index: number): unknown[] {
   const title = data.displayName ?? data.sheet;
-  if (data.columns.length === 0 && data.chart?.picture && !data.chart.model) {
-    // the dashboard picture: its heading and the picture, fitted to one page (no rows, no filter list)
-    return [
-      { text: ctx.title, style: 'title', ...(newPage ? { pageBreak: 'before' } : {}) },
-      ...(ctx.subtitle ? [{ text: ctx.subtitle, style: 'meta', fontSize: 10, margin: [0, 0, 0, 2] }] : []),
-      { text: title, style: 'sheet', id: `sheet-${index}`, outline: true, outlineExpanded: true, ...(ctx.contents ? { tocItem: true, tocStyle: { bold: true } } : {}) },
-      { text: `Generated ${generated}`, style: 'meta', margin: [0, 0, 0, 6] },
-      ...withChart(data.chart, usableWidth, () => [], usableHeight - (ctx.subtitle ? 130 : 116)),
-    ];
-  }
   return [
     { text: ctx.title, style: 'title', ...(newPage ? { pageBreak: 'before' } : {}) },
     ...(ctx.subtitle ? [{ text: ctx.subtitle, style: 'meta', fontSize: 10, margin: [0, 0, 0, 2] }] : []),
@@ -315,7 +196,7 @@ function crossTablePdf(t: CrossTable, usableWidth: number): Record<string, unkno
 }
 
 /** 5c: the sheet's chart above or below its table, or alone ("chart only"). */
-function withChart(chart: SheetChart | undefined, usableWidth: number, table: () => unknown[], fitHeight?: number): unknown[] {
+function withChart(chart: SheetChart | undefined, usableWidth: number, table: () => unknown[]): unknown[] {
   if (!chart) return table();
   if (!chart.model && chart.table) {
     // "Tableau visual from the sheet": a text / highlight table
@@ -329,12 +210,11 @@ function withChart(chart: SheetChart | undefined, usableWidth: number, table: ()
     const width = Math.min(usableWidth, p.width);
     const pictureBlock = {
       stack: [
-        ...(fitHeight ? [] : [{ text: p.title, fontSize: 10, bold: true, margin: [0, 0, 0, 1] }]), // the dashboard picture: its heading is above
+        { text: p.title, fontSize: 10, bold: true, margin: [0, 0, 0, 1] },
         { text: ' ', fontSize: 1, lineHeight: 1, color: '#FFFFFF', bold: false, italics: false }, // font primer (G31)
-        // fitHeight: the whole picture on the page (the dashboard picture), else the page's width
         p.captured && p.png
-          ? { image: `data:image/png;base64,${p.png.base64}`, ...(fitHeight ? { fit: [width, fitHeight] } : { width }), margin: [0, 5, 0, 0] }
-          : { svg: p.svg, ...(fitHeight ? { fit: [width, fitHeight] } : { width }), margin: [0, 5, 0, 0], options: { warningCallback: svgWarning } },
+          ? { image: `data:image/png;base64,${p.png.base64}`, width, margin: [0, 5, 0, 0] }
+          : { svg: p.svg, width, margin: [0, 5, 0, 0], options: { warningCallback: svgWarning } },
         ...p.notes.map((n) => ({ text: n, style: 'meta', italics: true, margin: [0, 2, 0, 0] })),
       ],
       unbreakable: true,

@@ -6,10 +6,6 @@ import { buildFormModel, buildSheetModel, formLines, shareWidths, type FormModel
 import { brandTextColor, contrastText } from '../report/template';
 import { themeOf } from '../report/theme';
 import type { SheetData } from '../tableau/sheets';
-import { fitText, HEAD_PT, HEADER_PT, placedCharts, ROW_PT, type Box, type PlacedItem, type PlacedPlan } from './placed';
-import { styleNumbers } from '../report/model';
-import { cleanColumnName } from '../report/columns';
-import { cellStyle, rowStyle } from '../report/conditional';
 import { axisMaxAbs, officeLabelFormat, officeNumberFormat, panelModels, panelScales, scaleTop, type ChartModel } from '../charts/model';
 import { fitInBox, preparePictures, withChartImageFallback, type ChartImages } from './chartImage';
 import type { ChartPicture } from '../charts/model';
@@ -65,7 +61,40 @@ export async function buildPptx(ctx: ReportContext, sheets: SheetData[]): Promis
 }
 
 async function buildPptxOnce(ctx: ReportContext, sheets: SheetData[], images: ChartImages, failed: Set<ChartModel>): Promise<Blob> {
-  const { pptx, brand, ink, logo, logoData, generated, watermarkOptions } = newDeck(ctx, sheets);
+  const pptx = new PptxGenJS();
+  pptx.layout = 'LAYOUT_WIDE';
+  pptx.title = ctx.title;
+  pptx.subject = fingerprint(ctx, sheets.map((s) => ({ sheet: s.sheet, rows: s.rows.length })));
+  pptx.author = 'PixelPrint';
+  pptx.company = 'PixelPrint';
+
+  const brand = hex(ctx.brandColor); // fills, rules, watermark
+  const ink = hex(brandTextColor(ctx.brandColor)); // brand-coloured text, readable for light colours
+  const logo = decodeLogo(ctx.logo);
+  const logoData = `image/${logo.type === 'jpg' ? 'jpeg' : 'png'};base64,${logo.base64}`;
+  const small = fitLogo(logo, 1.4, 0.3);
+  const generated = formatGenerated(ctx);
+  // faint diagonal text, like the PDF's; on the master (every slide) and on the cover
+  const watermarkOptions: PptxGenJS.TextPropsOptions = { x: 1.2, y: 2.3, w: W - 2.4, h: 2.4, fontSize: 110, bold: true, color: brand, transparency: 90, rotate: -24, align: 'center', valign: 'middle', fontFace: FONT };
+  const watermark = ctx.watermark ? [{ text: { text: ctx.watermark, options: watermarkOptions } }] : [];
+
+  pptx.defineSlideMaster({
+    title: MASTER,
+    background: { color: 'FFFFFF' },
+    objects: [
+      ...watermark,
+      { rect: { x: 0, y: 0, w: W, h: 0.06, fill: { color: brand } } },
+      { image: { x: SIDE, y: 0.16, w: small.width, h: small.height, data: logoData } },
+      { text: { text: ctx.title, options: { x: SIDE + small.width + 0.1, y: 0.12, w: 8, h: 0.38, fontSize: 11, bold: true, color: ink, fontFace: FONT, valign: 'middle' } } },
+      {
+        text: {
+          text: [ctx.footerText.trim(), `Generated ${generated}`, 'PixelPrint'].filter(Boolean).join(' · '),
+          options: { x: SIDE, y: 7.08, w: 10, h: 0.3, fontSize: 8, color: MUTED, fontFace: FONT },
+        },
+      },
+    ],
+    slideNumber: { x: W - SIDE - 0.8, y: 7.08, w: 0.8, h: 0.3, fontSize: 9, color: MUTED, fontFace: FONT, align: 'right' },
+  });
 
   // 1. lay out every sheet's slides (5f: a sheet is a table or a form). 5c-2: a chart is a
   //    slide of its own: the sheet's first slide (heading + filters + chart) when it goes above
@@ -111,50 +140,6 @@ async function buildPptxOnce(ctx: ReportContext, sheets: SheetData[], images: Ch
     else if (p.chart && !chartFirst(p)) chartSlide(pptx, ctx, p.head, p.chart, false, generated, images, failed);
   });
 
-  return finishDeck(pptx, sheets);
-}
-
-/** A new deck: wide slides, the PixelPrint slide master (logo, title, footer, slide number, watermark). */
-function newDeck(ctx: ReportContext, sheets: SheetData[]) {
-  const pptx = new PptxGenJS();
-  pptx.layout = 'LAYOUT_WIDE';
-  pptx.title = ctx.title;
-  pptx.subject = fingerprint(ctx, sheets.map((s) => ({ sheet: s.sheet, rows: s.rows.length })));
-  pptx.author = 'PixelPrint';
-  pptx.company = 'PixelPrint';
-
-  const brand = hex(ctx.brandColor); // fills, rules, watermark
-  const ink = hex(brandTextColor(ctx.brandColor)); // brand-coloured text, readable for light colours
-  const logo = decodeLogo(ctx.logo);
-  const logoData = `image/${logo.type === 'jpg' ? 'jpeg' : 'png'};base64,${logo.base64}`;
-  const small = fitLogo(logo, 1.4, 0.3);
-  const generated = formatGenerated(ctx);
-  // faint diagonal text, like the PDF's; on the master (every slide) and on the cover
-  const watermarkOptions: PptxGenJS.TextPropsOptions = { x: 1.2, y: 2.3, w: W - 2.4, h: 2.4, fontSize: 110, bold: true, color: brand, transparency: 90, rotate: -24, align: 'center', valign: 'middle', fontFace: FONT };
-  const watermark = ctx.watermark ? [{ text: { text: ctx.watermark, options: watermarkOptions } }] : [];
-
-  pptx.defineSlideMaster({
-    title: MASTER,
-    background: { color: 'FFFFFF' },
-    objects: [
-      ...watermark,
-      { rect: { x: 0, y: 0, w: W, h: 0.06, fill: { color: brand } } },
-      { image: { x: SIDE, y: 0.16, w: small.width, h: small.height, data: logoData } },
-      { text: { text: ctx.title, options: { x: SIDE + small.width + 0.1, y: 0.12, w: 8, h: 0.38, fontSize: 11, bold: true, color: ink, fontFace: FONT, valign: 'middle' } } },
-      {
-        text: {
-          text: [ctx.footerText.trim(), `Generated ${generated}`, 'PixelPrint'].filter(Boolean).join(' · '),
-          options: { x: SIDE, y: 7.08, w: 10, h: 0.3, fontSize: 8, color: MUTED, fontFace: FONT },
-        },
-      },
-    ],
-    slideNumber: { x: W - SIDE - 0.8, y: 7.08, w: 0.8, h: 0.3, fontSize: 9, color: MUTED, fontFace: FONT, align: 'right' },
-  });
-  return { pptx, brand, ink, logo, logoData, generated, watermarkOptions };
-}
-
-/** Write the deck: editable treemaps, combo and scatter fixes, compressed. */
-async function finishDeck(pptx: PptxGenJS, sheets: SheetData[]): Promise<Blob> {
   // Compress. pptxgenjs stores the zip uncompressed (16 MB for 56 slides of tables) and in
   // 4.0.1 `write()` can't compress: with an outputType it ignores `compression`, without one
   // it crashes. So re-zip its output with DEFLATE (JSZip, which pptxgenjs is built on).
@@ -182,214 +167,6 @@ async function finishDeck(pptx: PptxGenJS, sheets: SheetData[]): Promise<Blob> {
   }
   const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 }, mimeType: PPTX_MIME });
   return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: PPTX_MIME });
-}
-
-// ---------- the report builder's pages: one slide each, every visual at its place ----------
-
-/**
- * The builder's layout as slides: a page's usable area is fitted into the slide's body (same
- * proportions, centred), and every visual goes at its box: native charts (editable), Tableau's
- * pictures, tables with the rows that fit (the rest on the continuation slides the plan added).
- */
-export async function buildPptxPlaced(ctx: ReportContext, plan: PlacedPlan): Promise<Blob> {
-  const sheets = plan.pages.flatMap((p) => p.items.map((i) => i.data));
-  await preparePictures(sheets);
-  treemapsOf(sheets);
-  const fit = slideFit(plan);
-  const charts = placedCharts(plan);
-  const sizes = new Map(
-    charts.map(({ model, item }) => {
-      const b = fit(item.box);
-      return [model, { width: Math.round(b.w * 96), plotHeight: Math.max(120, Math.round((b.h - fit.head) * 96) - 70) }] as const;
-    }),
-  );
-  return withChartImageFallback(
-    charts.map((c) => c.model),
-    (m) => sizes.get(m) ?? { width: 960, plotHeight: 400 },
-    (images, failed) => buildPptxPlacedOnce(ctx, plan, sheets, images, failed),
-  );
-}
-
-/** Points on the report page → inches on the slide (the page's usable area fitted into the slide body). */
-function slideFit(plan: PlacedPlan) {
-  const g = plan.geometry.usable;
-  const bodyW = W - 2 * SIDE;
-  const bodyH = BODY_BOTTOM - BODY_TOP;
-  const scale = Math.min(bodyW / (g.width / 72), bodyH / (g.height / 72));
-  const ox = SIDE + (bodyW - (g.width / 72) * scale) / 2;
-  const oy = BODY_TOP + (bodyH - (g.height / 72) * scale) / 2;
-  const toSlide = (b: Box) => ({ x: ox + ((b.x - g.x) / 72) * scale, y: oy + ((b.y - g.y) / 72) * scale, w: (b.width / 72) * scale, h: (b.height / 72) * scale });
-  return Object.assign(toSlide, { scale, head: (HEAD_PT / 72) * scale, row: (ROW_PT / 72) * scale });
-}
-
-async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets: SheetData[], images: ChartImages, failed: Set<ChartModel>): Promise<Blob> {
-  const { pptx, brand, ink, logo, logoData, generated, watermarkOptions } = newDeck(ctx, sheets);
-  if (ctx.coverPage) coverSlide(pptx, ctx, generated, logoData, logo, brand, ctx.watermark ? () => [ctx.watermark!, watermarkOptions] as const : undefined);
-  const fit = slideFit(plan);
-  const headFill = themeOf(ctx.theme).headerFill ? brand : undefined;
-  for (const page of plan.pages) {
-    const slide = pptx.addSlide({ masterName: MASTER });
-    for (const item of page.items) {
-      const box = fit(item.box);
-      if (item.kind === 'text') {
-        placedText(slide, item.text!, box, fit.scale);
-        continue;
-      }
-      placedHeading(slide, item, box, fit.head, fit.scale, ink);
-      const area = { x: box.x, y: box.y + fit.head, w: box.w, h: Math.max(0.3, box.h - fit.head) };
-      if (item.kind === 'note') {
-        slide.addText(item.note ?? '', { ...area, h: 0.3, fontSize: 9, italic: true, color: MUTED, fontFace: FONT, margin: 0, valign: 'top' });
-      } else if (item.kind === 'table') {
-        placedTableSlide(slide, ctx, item, area, fit.row, fit.scale, headFill);
-      } else {
-        placedChart(pptx, slide, item, area, images, failed, fit.scale);
-      }
-    }
-  }
-  return finishDeck(pptx, sheets);
-}
-
-/** A text box: its paragraphs (alignment, bullets) and formatted runs, at the box's size. */
-function placedText(slide: PptxGenJS.Slide, t: NonNullable<PlacedItem['text']>, box: { x: number; y: number; w: number; h: number }, scale: number): void {
-  const runs: PptxGenJS.TextProps[] = [];
-  t.paragraphs.forEach((p, pi) => {
-    const parts = p.runs.length ? p.runs : [{ text: '' }];
-    parts.forEach((r, ri) => {
-      const last = ri === parts.length - 1 && pi < t.paragraphs.length - 1;
-      runs.push({
-        text: r.text,
-        options: {
-          ...('bold' in r && r.bold ? { bold: true } : {}),
-          ...('italic' in r && r.italic ? { italic: true } : {}),
-          ...('underline' in r && r.underline ? { underline: { style: 'sng' as const } } : {}),
-          ...('color' in r && r.color ? { color: hex(r.color) } : {}),
-          align: p.align ?? 'left',
-          ...(p.bullet ? { bullet: true } : {}),
-          ...(last ? { breakLine: true } : {}),
-        },
-      });
-    });
-  });
-  slide.addText(runs, { ...box, fontSize: Math.max(6, t.size * scale), fontFace: FONT, color: '1F2933', valign: 'top', margin: 2 });
-}
-
-function placedHeading(slide: PptxGenJS.Slide, item: PlacedItem, box: { x: number; y: number; w: number }, h: number, scale: number, ink: string): void {
-  const title = item.continued ? `${item.title} (continued)` : item.title;
-  slide.addText(title, { x: box.x, y: box.y, w: box.w, h, fontSize: Math.max(8, 9.5 * scale), bold: true, color: ink, fontFace: FONT, margin: 0, valign: 'top', fit: 'shrink' });
-  if (item.kind === 'table' && item.rowsTotal && (item.continued || item.data.rows.length < item.rowsTotal)) {
-    const from = (item.rowsFrom ?? 0) + 1;
-    slide.addText(`rows ${from}–${from + item.data.rows.length - 1} of ${item.rowsTotal.toLocaleString(REPORT_LOCALE)}`, {
-      x: box.x,
-      y: box.y,
-      w: box.w,
-      h,
-      fontSize: Math.max(7, 7.5 * scale),
-      color: MUTED,
-      fontFace: FONT,
-      margin: 0,
-      align: 'right',
-      valign: 'top',
-    });
-  }
-}
-
-/** A placed table: one line per row, column widths by their content, the report's number style and colour rules. */
-function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: PlacedItem, area: { x: number; y: number; w: number; h: number }, rowH: number, scale: number, headFill: string | undefined): void {
-  const data = styleNumbers(item.data, ctx);
-  const fontSize = Math.max(6.5, 7.5 * scale);
-  const negativeRed = !!ctx.negativeRed;
-  const headers = data.columns.map((c) => c.label ?? cleanColumnName(c.name));
-  const want = headers.map((h, i) => Math.max(4, h.length * 0.8, ...data.rows.map((r) => r[i]?.text.length ?? 0)));
-  const total = want.reduce((a, b) => a + b, 0) || 1;
-  const colW = want.map((w) => (w / total) * area.w);
-  const line = { type: 'solid' as const, pt: 0.5, color: LINE };
-  const none = { type: 'none' as const };
-  const rows: PptxGenJS.TableRow[] = [
-    headers.map((text, i) => ({
-      text,
-      options: { bold: true, color: headFill ? hex(contrastText(headFill)) : '1F2933', ...(headFill ? { fill: { color: hex(headFill) } } : {}), align: data.rows.some((r) => typeof r[i]?.value === 'number') ? 'right' : 'left', border: [none, none, { ...line, pt: 0.8 }, none] },
-    })),
-    ...data.rows.map((r) => {
-      const rs = rowStyle(data.columns, r);
-      return r.map((cell, i): PptxGenJS.TableCell => {
-        const st = cellStyle(data.columns[i], cell, rs, negativeRed);
-        return {
-          text: fitText(cell?.text ?? '', colW[i] * 72 - 6, fontSize),
-          options: {
-            color: hex(st?.color ?? '#1F2933'),
-            ...(st?.fill ? { fill: { color: hex(st.fill) } } : {}),
-            ...(st?.bold ? { bold: true } : {}),
-            align: typeof cell?.value === 'number' ? 'right' : 'left',
-            border: [none, none, line, none],
-          },
-        };
-      });
-    }),
-  ];
-  const headH = (HEADER_PT / ROW_PT) * rowH; // the header may take two lines
-  slide.addTable(rows, { x: area.x, y: area.y, w: area.w, colW, rowH: [headH, ...data.rows.map(() => rowH)], fontSize, fontFace: FONT, margin: [0.01, 0.04, 0.01, 0.04], valign: 'middle', autoPage: false });
-}
-
-/** A placed chart: PowerPoint's own chart (editable), else Tableau's picture or the chart's picture, fitted to the box. */
-function placedChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, item: PlacedItem, area: { x: number; y: number; w: number; h: number }, images: ChartImages, failed: Set<ChartModel>, scale: number): void {
-  const chart = item.data.chart!;
-  if (!chart.model && chart.table) {
-    placedCrossTable(slide, chart.table, area, scale);
-    return;
-  }
-  if (!chart.model && chart.picture) {
-    const pic = chart.picture;
-    let native = false;
-    try {
-      if (pic.pie) native = pieChart(pptx, slide, pic.pie, area);
-      else if (pic.scatter) native = scatterChart(pptx, slide, pic.scatter, area);
-    } catch (err) {
-      console.warn(`[PixelPrint] PowerPoint chart "${pic.title}": ${err instanceof Error ? err.message : String(err)}`);
-    }
-    if (!native && pic.png) slide.addImage({ data: `image/png;base64,${pic.png.base64}`, ...fitInBox(pic.png, area), altText: `Chart: ${pic.title}${pic.treemap ? ' ' + treemapMarker(pic.treemap.key!) : ''}` });
-    return;
-  }
-  const m = chart.model;
-  if (!m) {
-    slide.addText(`Chart not drawn: ${chart.problem ?? 'it could not be built'}`, { ...area, h: 0.3, fontSize: 9, italic: true, color: MUTED, fontFace: FONT, margin: 0, valign: 'top' });
-    return;
-  }
-  const panels = m.panels ? panelModels(m) : undefined;
-  const points = Math.max(...(panels ?? [m]).map((p) => p.categories.length * p.series.length));
-  const labelled = m.labels && points <= MAX_LABELLED_POINTS;
-  const png = images.get(m);
-  if (png) {
-    slide.addImage({ data: `image/png;base64,${png.base64}`, ...fitInBox(png, area), altText: `Chart: ${m.title}` });
-    return;
-  }
-  try {
-    if (panels) panelGrid(pptx, slide, m, panels, area, labelled);
-    else nativeChart(pptx, slide, m, area, labelled);
-  } catch {
-    failed.add(m); // drawn again as a picture (this build is thrown away)
-  }
-}
-
-/** A Tableau text or highlight table at its box (the rows that fit; highlight fills kept). */
-function placedCrossTable(slide: PptxGenJS.Slide, t: CrossTable, area: { x: number; y: number; w: number; h: number }, scale: number): void {
-  const fontSize = Math.max(6.5, 7.5 * scale);
-  const rowH = fontSize / 72 + 0.1;
-  const nRow = Math.max(1, t.rowFields.length);
-  const fits = Math.max(1, Math.floor(area.h / rowH) - 1 - (t.colField ? 1 : 0));
-  const none = { type: 'none' as const };
-  const border = { type: 'solid' as const, pt: 0.5, color: LINE };
-  const cell = (text: string, align: 'left' | 'right' | 'center', o: PptxGenJS.TableCellProps = {}): PptxGenJS.TableCell => ({ text, options: { bold: true, color: '1F2933', fontSize, fontFace: FONT, align, border: [none, none, border, none], ...o } });
-  const table: PptxGenJS.TableRow[] = [];
-  if (t.colField) table.push([...[...Array(nRow).keys()].map(() => cell('', 'left', { border: [none, none, none, none] })), cell(t.colField, 'center', { colspan: t.colKeys.length, border: [none, none, none, none] })]);
-  table.push([...[...Array(nRow).keys()].map((i) => cell(t.rowFields[i] ?? '', 'left')), ...t.colKeys.map((c) => cell(c, 'right'))]);
-  for (const r of t.rows.slice(0, fits)) {
-    table.push([
-      ...[...Array(nRow).keys()].map((i): PptxGenJS.TableCell => ({ text: r.keys[i] ?? '', options: { color: '1F2933', fontSize, fontFace: FONT, align: 'left', border: [none, none, border, none] } })),
-      ...r.cells.map((c): PptxGenJS.TableCell => ({ text: c?.text ?? '', options: { color: hex(c?.ink ?? '#1F2933'), fontSize, fontFace: FONT, align: isNumericCell(c) ? 'right' : 'left', border: [none, none, border, none], ...(c?.fill ? { fill: { color: hex(c.fill) } } : {}) } })),
-    ]);
-  }
-  const cols = nRow + t.colKeys.length;
-  slide.addTable(table, { x: area.x, y: area.y, w: area.w, colW: Array(cols).fill(area.w / cols), rowH, margin: [0.01, 0.04, 0.01, 0.04], autoPage: false });
 }
 
 /** A pie as PowerPoint's own pie chart: slices in Tableau's colours, percentages on them, the legend on the right. */

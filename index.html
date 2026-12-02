@@ -12,8 +12,6 @@
       <span class="brand" id="brand"><span class="brand-name">PixelPrint</span></span>
       <span id="status" class="status busy" role="status" aria-live="polite">Connecting to Tableau…</span>
       <div class="actions">
-        <!-- the PixelPrint landing / Home screens (src/app/entry.ts) -->
-        <button id="home" type="button" class="ghost icon-only" aria-label="PixelPrint home" title="PixelPrint home" hidden></button>
         <div class="split">
           <button id="export-main" type="button" class="primary" disabled>Export PDF</button>
           <button id="export-more" type="button" class="primary split-more" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" aria-label="Choose an export format" disabled></button>
@@ -51,19 +49,7 @@
       </section>
 
       <section>
-        <div class="vis-head">
-          <h2>Visuals</h2>
-          <span id="vis-count" class="hint"></span>
-          <span class="vis-actions">
-            <button type="button" class="ghost small" id="vis-all">Select all</button>
-            <button type="button" class="ghost small" id="vis-none">Clear</button>
-          </span>
-        </div>
-        <div id="visual-cards" class="vis-grid"></div>
-      </section>
-
-      <section>
-        <h2>In the report</h2>
+        <h2>Sheets in the report</h2>
         <div id="sheets" class="sheet-list"></div>
       </section>
 
@@ -113,9 +99,6 @@
         <ol id="log" class="log"></ol>
       </details>
     </main>
-
-    <!-- the report builder (src/builder/builder.ts): shown instead of the panel while a report is open -->
-    <div id="builder" hidden></div>
 
     <div id="toasts" class="toasts"></div>
 

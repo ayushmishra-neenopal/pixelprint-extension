@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 
 // Content-Security-Policy for the built pages (Phase 7). The extension may load its own files
@@ -70,41 +69,11 @@ function viewImageHelper(): Plugin {
   };
 }
 
-/**
- * Dev only: the PixelPrint window reports the sizes Tableau gave it (POST /__pixelprint/window),
- * printed in this terminal and kept in node_modules/.cache/pixelprint-window.log, so the window's
- * size can be tuned to what Tableau really does on this machine.
- */
-function windowSizeReport(): Plugin {
-  return {
-    name: 'pixelprint-window-size-report',
-    apply: 'serve',
-    configureServer(server) {
-      server.middlewares.use('/__pixelprint/window', (request, response) => {
-        let body = '';
-        request.on('data', (chunk: Buffer) => (body += chunk.toString()).length > 4000 && request.destroy());
-        request.on('end', () => {
-          const line = `${new Date().toISOString()} ${body.slice(0, 2000)}`;
-          server.config.logger.info(`  window: ${body.slice(0, 2000)}`);
-          try {
-            mkdirSync('node_modules/.cache', { recursive: true });
-            appendFileSync('node_modules/.cache/pixelprint-window.log', `${line}\n`);
-          } catch {
-            // printed above anyway
-          }
-          response.statusCode = 204;
-          response.end();
-        });
-      });
-    },
-  };
-}
-
 export default defineConfig({
   // Relative asset paths, so one build works at any address: a domain root (AWS) or a
   // sub-folder such as https://<user>.github.io/pixelprint/ (GitHub Pages).
   base: './',
-  plugins: [contentSecurityPolicy(), viewImageHelper(), windowSizeReport()],
+  plugins: [contentSecurityPolicy(), viewImageHelper()],
   // The dev .trex points at http://localhost:5173, so the port must never drift.
   server: {
     host: 'localhost',

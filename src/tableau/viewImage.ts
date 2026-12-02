@@ -21,46 +21,12 @@ function warn(message: string): void {
   console.warn(`[PixelPrint] ${message}`);
 }
 
-/**
- * The open workbook's name, from Tableau Desktop through the helper (the Extensions API has no
- * workbook name). undefined when the helper isn't running or Tableau doesn't answer in time.
- */
-export async function workbookName(): Promise<string | undefined> {
-  try {
-    const response = await fetch(`${HELPER}/api/status`, { headers: { 'X-PixelPrint-Request': '1' }, signal: AbortSignal.timeout(4000) });
-    if (!response.ok) return undefined;
-    const data = (await response.json()) as { workbook?: string };
-    return data.workbook?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Images asked for in the last minute: the visual picker's thumbnails are reused by the export. */
-const CACHE_FOR = 60_000;
-const recent = new Map<string, { at: number; image: Promise<SheetImage | undefined> }>();
-
 /** The worksheet as Tableau draws it, or undefined when the helper isn't running or can't get it. */
-export const captureSheet = (sheet: string) => capture(`/api/sheet-image?sheet=${encodeURIComponent(sheet)}`, `"${sheet}"`);
-
-/** The whole dashboard as Tableau draws it (a full-page picture in the report), or undefined. */
-export const captureDashboard = (dashboard: string, fresh = false) => capture(`/api/dashboard-image?dashboard=${encodeURIComponent(dashboard)}`, `dashboard "${dashboard}"`, fresh);
-
-/** `fresh`: always ask Tableau now (the export, right after hiding PixelPrint). */
-function capture(path: string, what: string, fresh = false): Promise<SheetImage | undefined> {
-  const hit = recent.get(path);
-  if (hit && !fresh && Date.now() - hit.at < CACHE_FOR) return hit.image;
-  const image = fetchImage(path, what);
-  recent.set(path, { at: Date.now(), image });
-  void image.then((img) => img ?? recent.delete(path)); // a miss is asked again next time
-  return image;
-}
-
-async function fetchImage(path: string, what: string): Promise<SheetImage | undefined> {
+export async function captureSheet(sheet: string): Promise<SheetImage | undefined> {
   if (Date.now() - downSince < RETRY_AFTER) return undefined;
   let response: Response;
   try {
-    response = await fetch(`${HELPER}${path}`, {
+    response = await fetch(`${HELPER}/api/sheet-image?sheet=${encodeURIComponent(sheet)}`, {
       headers: { 'X-PixelPrint-Request': '1' },
       signal: AbortSignal.timeout(180_000), // a scrolling sheet needs Tableau's whole-workbook export
     });
@@ -71,7 +37,7 @@ async function fetchImage(path: string, what: string): Promise<SheetImage | unde
   try {
     const body = (await response.json()) as { png?: string; width?: number; height?: number; error?: string };
     if (!response.ok || !body.png || !body.width || !body.height) {
-      warn(`Tableau's image of ${what} isn't available: ${body.error ?? response.status}`);
+      warn(`Tableau's image of "${sheet}" isn't available: ${body.error ?? response.status}`);
       return undefined;
     }
     const bin = atob(body.png);
@@ -79,7 +45,7 @@ async function fetchImage(path: string, what: string): Promise<SheetImage | unde
     for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
     return { base64: body.png, data, width: body.width, height: body.height };
   } catch (err) {
-    warn(`Tableau's image of ${what} couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
+    warn(`Tableau's image of "${sheet}" couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   }
 }
