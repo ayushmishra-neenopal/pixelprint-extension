@@ -347,8 +347,9 @@ export function installMock(): void {
     name: 'PixelPrint',
     isFloating: floating,
     isVisible: true,
-    position: { x: 24, y: 24 },
-    size: floating ? { width: 640, height: 480 } : { width: innerWidth, height: innerHeight },
+    // tiled: a strip across the top of the 1200 × 800 dashboard (a common place for an extension)
+    position: floating ? { x: 24, y: 24 } : { x: 0, y: 0 },
+    size: floating ? { width: 640, height: 480 } : { width: 1200, height: 140 },
   };
   const showMockFrame = () => {
     const el = document.getElementById('pp-entry');
@@ -376,6 +377,11 @@ export function installMock(): void {
         objects: [...worksheets.map((w, i) => ({ id: 10 + i, type: 'worksheet', worksheet: w, name: w.name })), self],
         getParametersAsync: async () => [parameter],
         getDashboardObjectById: (id: number) => (id === self.id ? self : undefined),
+        size: { width: 1200, height: 800 },
+        async setDashboardObjectVisibilityAsync(map: Map<number, string>) {
+          await delay(60);
+          for (const [id, v] of map) if (id === self.id) self.isVisible = v !== 'hide';
+        },
         /** As Tableau 2021.4+: floating objects only. The mock sizes the PixelPrint screens to show it. */
         async moveAndResizeDashboardObjectsAsync(updates: { dashboardObjectID: number; x: number; y: number; width: number; height: number }[]) {
           await delay(120);

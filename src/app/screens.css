@@ -1,0 +1,145 @@
+/* The PixelPrint window's screens after Home (src/app/screens.ts): Saved reports, Schedules; plus the page pickers of the "Name your report" step. Same tokens as
+   entry.css (they're set on .pp-entry). */
+
+/* ---------- header breadcrumb ---------- */
+.pe-crumb { display: flex; align-items: center; gap: 8px; margin-left: 10px; min-width: 0; color: #9fb4cf; font-size: 13.5px; }
+.pe-crumb button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: rgba(255, 255, 255, 0.08); color: #e6eefa; padding: 5px 10px; border-radius: 7px; font-weight: 600; cursor: pointer; }
+.pe-crumb button:hover { background: rgba(255, 255, 255, 0.16); }
+.pe-crumb button svg.i { width: 15px; height: 15px; }
+.pe-crumb b { color: #fff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- page frame ---------- */
+.pe-page { max-width: 1180px; margin: 0 auto; padding: 26px 32px 36px; }
+.pe-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.pe-page-head h1 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.02em; color: var(--navy); }
+.pe-page-head p { margin: 4px 0 0; color: var(--muted); font-size: 14.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pe-page-head p b { color: var(--ink); }
+.pe-page-head code { font-size: 12.5px; background: #eef3f9; padding: 2px 6px; border-radius: 5px; color: var(--ink); max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.pe-head-actions { display: flex; gap: 8px; }
+.pe-chip { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; background: var(--blue-soft); color: var(--blue-2); font-size: 12.5px; font-weight: 600; }
+.pe-sec { display: flex; align-items: center; gap: 8px; margin: 22px 0 10px; font-size: 13px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); }
+.pe-sec span { background: #e7edf5; color: var(--ink); border-radius: 999px; padding: 0 8px; font-size: 12px; letter-spacing: 0; }
+.pe-muted { color: var(--muted); }
+.pe-hint { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+.pe-btn.small { height: 34px; padding: 0 12px; font-size: 13.5px; border-radius: 8px; gap: 6px; }
+.pe-btn.small svg.i { width: 16px; height: 16px; }
+.pe-btn.danger { background: var(--err); border-color: var(--err); color: #fff; }
+.pe-btn.danger:hover:not(:disabled) { background: #a52c23; border-color: #a52c23; }
+.pe-btn.busy { cursor: progress; opacity: 0.85; }
+.pe-icon-btn.dark { color: var(--muted); }
+.pe-icon-btn.dark:hover { background: #fdecea; color: var(--err); }
+
+/* ---------- steps ---------- */
+.pe-stepper { display: flex; align-items: center; gap: 8px; list-style: none; margin: 0 0 20px; padding: 0; flex-wrap: wrap; }
+.pe-stepper li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.pe-stepper li + li::before { content: ''; width: 28px; height: 2px; border-radius: 1px; background: var(--line); margin-right: 2px; }
+.pe-stepper li b, .pe-stepper li > svg.i { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #e7edf5; color: var(--muted); font-size: 12px; flex: none; }
+.pe-stepper li > svg.i { padding: 4px; background: var(--ok); color: #fff; stroke-width: 2.4; }
+.pe-stepper li.done { color: var(--ok); }
+.pe-stepper li.now { color: var(--navy); }
+.pe-stepper li.now b { background: var(--blue); color: #fff; }
+.pe-stepper.mini { margin-bottom: 18px; }
+.pe-stepper.mini li { font-size: 12px; }
+.pe-stepper.mini li + li::before { width: 16px; }
+
+/* ---------- name step: page size + orientation ---------- */
+.pe-page-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 18px; }
+.pe-seg { display: flex; padding: 3px; border-radius: 10px; background: #eef2f7; gap: 2px; }
+.pe-seg button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; padding: 0 8px; }
+.pe-seg button:hover { color: var(--ink); }
+.pe-seg button[aria-checked='true'], .pe-seg button[aria-pressed='true'] { background: #fff; color: var(--navy); box-shadow: 0 1px 3px rgba(16, 35, 64, 0.14); }
+.pe-seg button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.pe-seg svg.pg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.pe-name-card { width: min(560px, 100%); }
+@container entry (max-width: 520px) {
+  .pe-page-pick { grid-template-columns: 1fr; }
+}
+
+/* ---------- empty / offline states, banner ---------- */
+.pe-empty { display: flex; align-items: center; gap: 16px; padding: 22px 24px; border: 1px dashed #c9d4e2; border-radius: 14px; background: #fff; flex-wrap: wrap; }
+.pe-empty > svg.i { width: 30px; height: 30px; color: var(--blue-2); }
+.pe-empty div { flex: 1; min-width: 220px; }
+.pe-empty b { font-size: 15px; }
+.pe-empty p { margin: 3px 0 0; color: var(--muted); font-size: 13.5px; }
+.pe-empty.warn { border-style: solid; border-color: #f2d48a; background: #fffaeb; }
+.pe-empty.warn > svg.i { color: #b7791f; }
+.pe-empty.error { border-style: solid; border-color: #f1b8b2; background: #fdf1ef; }
+.pe-empty.error > svg.i { color: var(--err); }
+.pe-banner { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #fff7e6; border: 1px solid #f2d48a; color: #7a5410; font-size: 13.5px; margin-bottom: 16px; }
+.pe-banner svg.i { color: #b7791f; }
+
+/* ---------- Saved reports ---------- */
+.pe-search { max-width: 420px; margin-bottom: 14px; }
+.pp-entry .pe-search .pe-field input.pe-input { height: 40px; }
+.pe-saved-list, .pe-sched-list { display: grid; gap: 12px; }
+.pe-saved, .pe-sched { background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgba(16, 35, 64, 0.04), 0 6px 16px rgba(16, 35, 64, 0.05); }
+.pe-saved-main, .pe-sched { display: flex; align-items: center; gap: 14px; padding: 16px 18px; flex-wrap: wrap; }
+.pe-saved-icon { display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; background: #e7f0fd; color: var(--blue-2); flex: none; }
+.pe-saved-icon svg.i { width: 22px; height: 22px; }
+.pe-saved-text { flex: 1; min-width: 220px; }
+.pe-saved-text h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; color: var(--navy); word-break: break-word; }
+.pe-saved-text p { margin: 2px 0 0; font-size: 13px; }
+.pe-saved-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pe-confirm { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--err); font-weight: 600; }
+.pe-saved-files { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px 14px; border-top: 1px solid #edf1f6; background: #fafcfe; border-radius: 0 0 14px 14px; font-size: 13px; }
+.pe-filechip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 5px 10px 5px 5px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); font-size: 12.5px; cursor: pointer; }
+.pe-filechip:hover { border-color: var(--blue); }
+.pe-filechip.bad { border-color: var(--err); }
+.pe-filechip i { display: inline-grid; place-items: center; min-width: 32px; height: 22px; border-radius: 5px; color: #fff; font-size: 10px; font-weight: 800; font-style: normal; }
+.pe-filechip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+.pe-filechip small { color: var(--muted); }
+.pe-filechip svg.i { width: 15px; height: 15px; color: var(--muted); }
+
+/* ---------- Schedules ---------- */
+.pe-status { display: inline-flex; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; }
+.pe-status.active { background: #e3f6ea; color: var(--ok); }
+.pe-status.paused { background: #fff3d6; color: #8a5a00; }
+.pe-status.draft { background: #eef2f7; color: var(--muted); }
+
+.pe-box { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 18px; margin-bottom: 14px; }
+.pe-box h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 15px; color: var(--navy); }
+.pe-box h2 svg.i { color: var(--blue-2); }
+.pe-box h3 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.pe-f { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; min-width: 0; }
+.pe-f[hidden] { display: none; }
+.pe-f > span { font-size: 12.5px; font-weight: 700; color: var(--navy); }
+.pe-f > span small { font-weight: 500; color: var(--muted); }
+.pp-entry .pe-f select, .pp-entry .pe-sched-form .pe-f input, .pp-entry .pe-f textarea { font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid #cdd7e4; border-radius: 8px; padding: 7px 10px; min-height: 38px; width: 100%; }
+.pe-f textarea { resize: vertical; line-height: 1.45; }
+.pp-entry .pe-f select:focus, .pp-entry .pe-sched-form .pe-f input:focus, .pp-entry .pe-f textarea:focus { outline: 0; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.16); }
+.pe-row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.pe-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pe-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border: 1px solid #cdd7e4; border-radius: 999px; font-size: 13.5px; font-weight: 600; cursor: pointer; user-select: none; }
+.pe-pill:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); color: var(--blue-2); }
+.pe-pill input { accent-color: var(--blue); margin: 0; }
+.pe-pill i { width: 9px; height: 9px; border-radius: 3px; }
+.pe-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border: 1px solid #cdd7e4; border-radius: 9px; background: #fff; cursor: text; min-height: 44px; }
+.pe-chips:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.16); }
+.pp-entry .pe-chips input { flex: 1; min-width: 200px; border: 0; outline: 0; font: inherit; font-size: 14px; padding: 4px 6px; }
+.pe-chips input.bad { color: var(--err); }
+.pe-chip-x { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--blue-soft); color: var(--blue-2); font-size: 13px; font-weight: 600; }
+.pe-chip-x button { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.pe-chip-x button:hover { background: rgba(31, 102, 201, 0.15); }
+.pe-chip-x svg.i { width: 12px; height: 12px; stroke-width: 2.4; }
+.pe-form-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 10px; padding: 12px 0; background: linear-gradient(transparent, #f4f7fb 30%); }
+.pe-form-actions .pe-btn { height: 42px; }
+
+@container entry (max-width: 640px) {
+  .pe-page { padding: 18px 16px 28px; }
+  .pe-row3 { grid-template-columns: 1fr; }
+  .pe-crumb button { padding: 5px 8px; }
+}
+
+/* a schedule's On/Off switch */
+.pe-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: 13px; margin-right: 4px; }
+.pe-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.pe-switch .track { position: relative; width: 40px; height: 22px; border-radius: 999px; background: #cbd5e1; transition: background 0.15s; flex: none; }
+.pe-switch .track::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(16, 35, 64, 0.3); transition: transform 0.15s; }
+.pe-switch input:checked + .track { background: var(--ok); }
+.pe-switch input:checked + .track::after { transform: translateX(18px); }
+.pe-switch input:focus-visible + .track { outline: 2px solid var(--blue); outline-offset: 2px; }
+.pe-switch input:disabled + .track { opacity: 0.6; }
+.pe-switch b { min-width: 22px; color: var(--muted); font-weight: 700; }
+.pe-switch input:checked ~ b { color: var(--ok); }
+.pe-sched.off .pe-saved-icon { background: #eef2f7; color: var(--muted); }
+.pe-sched.off h3 { color: var(--muted); }

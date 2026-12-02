@@ -319,3 +319,9 @@ html.pe-open .toasts { z-index: 70; }
 .pe-name-card .pe-hint { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
 .pe-name-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 .pe-name-actions .pe-btn { height: 40px; padding: 0 18px; font-size: 14px; }
+
+/* the export panel styles every text box (theme.css: body.panel input[type='text']); PixelPrint's
+   own screens keep theirs: room for the field's icon, their height and corners */
+.pp-entry .pe-field input.pe-input { height: 46px; min-height: 0; padding: 0 14px 0 42px; border: 1px solid #cdd7e4; border-radius: 9px; font-size: 15px; }
+.pp-entry .pe-field input.pe-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.16); }
+.pp-entry .pe-field input.pe-input.bad { border-color: var(--err); box-shadow: 0 0 0 3px rgba(192, 54, 44, 0.12); }

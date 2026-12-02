@@ -4,3 +4,6 @@ dist/
 .sample-build/
 .mock-build/
 cloud-test-output/
+
+# reports and schedules saved by PixelPrint (helper/store.mjs)
+saved-reports/

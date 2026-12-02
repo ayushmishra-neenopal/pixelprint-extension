@@ -11,10 +11,11 @@
 
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { connect, getViews } from './tableau.mjs';
+import { connect, getViews, renderView } from './tableau.mjs';
 import { tableauWindowPid } from './tableau-window.mjs';
 import { renderSlideImage } from './worksheet-image.mjs';
 import { readFullWorksheetImages } from './full-worksheet-images.mjs';
+import { handleStore } from './store.mjs';
 
 const PORT = Number(process.env.PIXELPRINT_HELPER_PORT ?? 4179);
 /** The pages PixelPrint runs from: the dev server, the mock test build and the published extension. */
@@ -40,8 +41,8 @@ const fullImages = new Map(); // pid → { at, promise: Promise<Map<name, Buffer
 function headersFor(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'X-PixelPrint-Request',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'X-PixelPrint-Request, X-PixelPrint-User, Content-Type',
     // Chrome's Private Network Access: an https page (the published extension) calling localhost
     'Access-Control-Allow-Private-Network': 'true',
     'Access-Control-Max-Age': '600',
@@ -85,9 +86,21 @@ const server = createServer(async (request, response) => {
     return;
   }
   // a custom header: a plain cross-site form or image request can't send it
-  if (request.method !== 'GET' || request.headers['x-pixelprint-request'] !== '1') return reply(response, 403, origin, { error: 'PixelPrint only.' });
+  if (request.headers['x-pixelprint-request'] !== '1') return reply(response, 403, origin, { error: 'PixelPrint only.' });
   const url = new URL(request.url ?? '/', `http://localhost:${PORT}`);
   try {
+    // saved reports and schedules, in the project folder (helper/store.mjs)
+    const handled = await handleStore(
+      request,
+      url,
+      (status, data) => reply(response, status, origin, data),
+      (status, buffer, name) =>
+        response
+          .writeHead(status, { ...headersFor(origin), 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` })
+          .end(buffer),
+    );
+    if (handled) return;
+    if (request.method !== 'GET') return reply(response, 405, origin, { error: 'Not allowed.' });
     if (url.pathname === '/api/status') {
       const connection = await tableauFor(request.socket).catch((error) => ({ error }));
       if ('error' in connection) return reply(response, 200, origin, { ok: true, tableau: false, error: connection.error.message });
@@ -110,10 +123,23 @@ const server = createServer(async (request, response) => {
       console.log(`[helper] "${name}": ${png.length.toLocaleString()} bytes in ${Date.now() - started} ms`);
       return reply(response, 200, origin, { png: png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
     }
+    if (url.pathname === '/api/dashboard-image') {
+      // the whole dashboard as Tableau draws it: a full-page picture in the report
+      const name = url.searchParams.get('dashboard') ?? '';
+      if (!name) return reply(response, 400, origin, { error: 'Which dashboard?' });
+      const connection = await tableauFor(request.socket);
+      const data = await getViews(connection);
+      const boards = data.views.filter((v) => v.collection === 'dashboards' && v.name === name);
+      if (boards.length !== 1) return reply(response, 404, origin, { error: boards.length ? `More than one dashboard is called "${name}".` : `Tableau has no dashboard called "${name}" in "${data.workbook}".` });
+      const started = Date.now();
+      const png = await renderView(connection, boards[0]);
+      console.log(`[helper] dashboard "${name}": ${png.length.toLocaleString()} bytes in ${Date.now() - started} ms`);
+      return reply(response, 200, origin, { png: png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
+    }
     return reply(response, 404, origin, { error: 'Not found.' });
   } catch (error) {
     console.warn(`[helper] ${url.pathname}${url.search}: ${error.message}`);
-    return reply(response, 502, origin, { error: error.message });
+    return reply(response, error.status ?? 502, origin, { error: error.message });
   }
 });
 

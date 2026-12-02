@@ -5,33 +5,9 @@
 
 import './entry.css';
 
-type IconName = 'clock' | 'resize' | 'minimize' | 'restore' | 'download' | 'bars' | 'mail' | 'arrow' | 'back' | 'info' | 'check' | 'file' | 'calendar' | 'layers' | 'logout' | 'edit' | 'table' | 'image' | 'panel' | 'home';
-const ICONS: Record<IconName, string> = {
-  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-  resize: '<path d="M14 4h6v6"/><path d="M10 20H4v-6"/><path d="M20 4l-7 7M4 20l7-7"/>',
-  minimize: '<path d="M5 12h14"/>',
-  restore: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
-  download: '<path d="M12 3.5v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4.5 17.5v3h15v-3"/>',
-  bars: '<rect x="3.5" y="12" width="4" height="8.5" rx="1"/><rect x="10" y="7.5" width="4" height="13" rx="1"/><rect x="16.5" y="3.5" width="4" height="17" rx="1"/>',
-  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
-  arrow: '<path d="M4 12h15"/><path d="m13 6 6 6-6 6"/>',
-  back: '<path d="M20 12H5"/><path d="m11 6-6 6 6 6"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.2"/>',
-  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
-  file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M12 11v6M9 14h6"/>',
-  calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h.01M12 13h.01M16 13h.01M8 16.5h.01M12 16.5h.01"/>',
-  layers: '<path d="M12 3 21 7.5 12 12 3 7.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
-  logout: '<path d="M10 4H5v16h5"/><path d="m15 8 4 4-4 4M19 12H9.5"/>',
-  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
-  table: '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10"/>',
-  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5.5-5 4 3.5 2.5-2 4 3.5"/>',
-  panel: '<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 8.5h17"/><path d="M7 12.5h10M7 16h6"/>',
-  home: '<path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
-};
-const svg = (name: IconName) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
-const mark = () => `<span class="pe-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="12" width="4" height="8.5" rx="1"/><rect x="10" y="7.5" width="4" height="13" rx="1"/><rect x="16.5" y="3.5" width="4" height="17" rx="1"/></svg></span>`;
-const logo = () => `<span class="pe-logo">${mark()}<span>Pixel<b>Print</b></span></span>`;
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+import { esc, logo, svg, type IconName } from './kit';
+import { renderSaved, renderSchedules, type ScreenContext } from './screens';
+import { ORIENTATIONS, PAGE_SIZES, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
 
 const KEY = 'pixelprint.signedIn'; // this browser session only (UI convenience)
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -59,8 +35,14 @@ export interface EntryOptions {
   dashboard?: string;
   /** window: who signed in (in the zone) */
   email?: string;
-  /** window: "Create report" (with the name given) / "Open the export panel": hide these screens and show the panel */
-  onOpenPanel(reportName?: string): void;
+  /** window: "Open the export panel" (no report): hide these screens and show the panel */
+  onOpenPanel(): void;
+  /** window: a report to build and export: new (saved first) or a saved one. Throws to stay here. */
+  onOpenReport?(setup: ReportSetup): Promise<void>;
+  /** window: the dashboard's worksheets, in its order (a new report starts with all of them) */
+  listSheets?(): string[];
+  /** window: the page settings a new report starts from */
+  pageDefaults?(): { pageSize: PageSize; orientation: Orientation };
   /** window: the name "Create report" suggests (the Tableau workbook's name + "_pixel_perfect") */
   suggestReportName?(): Promise<{ name: string; from: 'workbook' | 'dashboard' }>;
   /** zone: open the big window, at a screen */
@@ -86,9 +68,12 @@ export function showEntry(opts: EntryOptions): void {
   if (opts.mode === 'window') {
     const email = opts.email ?? signedIn() ?? '';
     remember(email);
-    renderHome(email);
-    if (opts.screen === 'create') askReportName(); // Create report: name it, then the report panel
-    else if (opts.screen === 'schedule' || opts.screen === 'saved') markSoon(opts.screen);
+    if (opts.screen === 'saved') showSaved();
+    else if (opts.screen === 'schedule') showSchedules();
+    else {
+      renderHome(email);
+      if (opts.screen === 'create') askReportName(); // Create report: name and page, then the visuals
+    }
     return;
   }
   const email = signedIn();
@@ -96,37 +81,120 @@ export function showEntry(opts: EntryOptions): void {
   else renderLanding();
 }
 
-/** Window: hide Home, show the report panel. */
-function openPanelNow(reportName?: string): void {
+/** Window: hide these screens, show the report panel (for a report, or the plain export panel). */
+async function openPanelNow(setup?: ReportSetup): Promise<void> {
+  if (setup) await options.onOpenReport?.(setup); // throws: stay on this screen (it shows why)
+  else options.onOpenPanel();
   root!.querySelector('.pe-modal')?.remove();
   root!.hidden = true;
   document.documentElement.classList.remove('pe-open'); // the panel scrolls again
-  options.onOpenPanel(reportName);
 }
 
-/** Window: "Create report" asks the report's name first, suggesting the workbook's name + "_pixel_perfect". */
-function askReportName(): void {
+// ---------- window screens after Home ----------
+
+/** What the window's screens share: where to draw and the header with a way back Home. */
+function screenContext(): ScreenContext {
+  const email = signedIn() ?? options.email ?? '';
+  const name = email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return {
+    host: root!,
+    dashboard: options.dashboard ?? '',
+    bar: (crumb) => `
+      <header class="pe-bar">${logo()}
+        <nav class="pe-crumb" aria-label="Where you are"><button type="button" data-go-home>${svg('home')} Home</button><span aria-hidden="true">/</span><b>${esc(crumb)}</b></nav>
+        <span class="spacer"></span>
+        ${options.dashboard ? `<span class="tag" title="This dashboard">${esc(options.dashboard)}</span>` : ''}
+        <span class="pe-user" title="${esc(email)}"><span class="avatar">${esc(name[0] ?? '?')}</span></span>
+        <button type="button" class="pe-icon-btn" data-sign-out title="Sign out" aria-label="Sign out">${svg('logout')}</button>
+      </header>`,
+    wireBar: () => {
+      root!.querySelector('[data-go-home]')?.addEventListener('click', goHome);
+      root!.querySelector('[data-sign-out]')?.addEventListener('click', signOutHere);
+      root!.scrollTop = 0;
+    },
+    goHome,
+  };
+}
+
+function goHome(): void {
+  renderHome(signedIn() ?? options.email ?? '');
+}
+
+function signOutHere(): void {
+  remember(undefined);
+  if (options.onSignOut) options.onSignOut(); // the window closes; the zone shows the landing page
+  else renderLanding();
+}
+
+function showSaved(): void {
+  renderSaved(screenContext(), {
+    onOpen: (report: SavedReport) => openPanelNow(report),
+    onSchedule: (report) => showSchedules(report),
+    onCreate: () => {
+      goHome();
+      askReportName();
+    },
+  });
+}
+
+function showSchedules(report?: SavedReport): void {
+  renderSchedules(screenContext(), {
+    report,
+    onCreate: () => {
+      goHome();
+      askReportName();
+    },
+  });
+}
+
+/**
+ * Window: "Create report", step 1: the report's name (suggesting the workbook's name +
+ * "_pixel_perfect"), page size and orientation. Then straight to Build & export, with every visual
+ * of the dashboard selected (the visuals are picked there).
+ */
+function askReportName(back?: ReportSetup): void {
   root!.querySelector('.pe-modal')?.remove();
+  const start = back ?? { ...(options.pageDefaults?.() ?? { pageSize: 'A4' as PageSize, orientation: 'auto' as Orientation }) };
+  const seg = (group: string, values: Record<string, string>, current: string, icons?: Record<string, string>) =>
+    `<div class="pe-seg" role="radiogroup" data-group="${group}">${Object.entries(values)
+      .map(([v, label]) => `<button type="button" role="radio" data-v="${v}" aria-checked="${v === current}">${icons?.[v] ?? ''}${esc(label)}</button>`)
+      .join('')}</div>`;
+  const page = (w: number, h: number) => `<svg class="pg" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - w / 2}" y="${12 - h / 2}" width="${w}" height="${h}" rx="1.5"/></svg>`;
   const modal = Object.assign(document.createElement('div'), { className: 'pe-modal' });
   modal.innerHTML = `
     <form class="pe-card pe-name-card" role="dialog" aria-modal="true" aria-labelledby="pe-name-title" novalidate>
-      <span class="pe-name-icon">${svg('file')}</span>
+      <ol class="pe-stepper mini" aria-label="Create report"><li class="now"><b>1</b><span>Name &amp; page</span></li><li><b>2</b><span>Build &amp; export</span></li></ol>
       <h2 id="pe-name-title">Name your report</h2>
       <p class="pe-sub">The exported files are named after it.</p>
       <label class="pe-label" for="pe-report-name">Report name</label>
       <div class="pe-field">${svg('file')}<input class="pe-input" id="pe-report-name" type="text" maxlength="120" autocomplete="off" spellcheck="false" placeholder="Suggesting a name…" /></div>
       <p class="pe-hint" id="pe-name-hint" hidden></p>
       <p class="pe-error" id="pe-name-error" role="alert" hidden></p>
+      <div class="pe-page-pick">
+        <div><span class="pe-label">Page size</span>${seg('size', PAGE_SIZES, start.pageSize)}</div>
+        <div><span class="pe-label">Orientation</span>${seg('orient', ORIENTATIONS, start.orientation, { auto: '', portrait: page(12, 17), landscape: page(17, 12) })}</div>
+      </div>
+      <p class="pe-hint">For PDF and Word; PowerPoint slides are always wide. You can change both later.</p>
       <div class="pe-name-actions">
         <button type="button" class="pe-btn" data-cancel>Cancel</button>
-        <button type="submit" class="pe-btn primary">Continue ${svg('arrow')}</button>
+        <button type="submit" class="pe-btn primary">Next: build report ${svg('arrow')}</button>
       </div>
     </form>`;
   root!.appendChild(modal);
   const form = modal.querySelector('form')!;
   const input = modal.querySelector<HTMLInputElement>('#pe-report-name')!;
   const error = modal.querySelector<HTMLElement>('#pe-name-error')!;
-  let typed = false;
+  const picks = { size: start.pageSize as string, orient: start.orientation as string };
+  for (const group of modal.querySelectorAll<HTMLElement>('.pe-seg')) {
+    group.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-v]');
+      if (!b) return;
+      picks[group.dataset.group as 'size' | 'orient'] = b.dataset.v!;
+      group.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+    });
+  }
+  let typed = !!back?.name;
+  if (back?.name) input.value = back.name;
   input.addEventListener('input', () => {
     typed = true;
     input.classList.remove('bad');
@@ -134,16 +202,17 @@ function askReportName(): void {
   });
   input.focus();
   const hint = modal.querySelector<HTMLElement>('#pe-name-hint')!;
-  void (options.suggestReportName?.() ?? Promise.resolve(undefined))
-    .catch(() => undefined)
-    .then((suggested) => {
-      input.placeholder = 'e.g. Sales_Overview_pixel_perfect';
-      if (!suggested || typed || !input.isConnected) return;
-      input.value = suggested.name;
-      input.select();
-      hint.textContent = suggested.from === 'workbook' ? "Suggested from the Tableau workbook's name." : "Suggested from the dashboard's name: the workbook's name comes from Tableau Desktop through the PixelPrint helper, which didn't answer.";
-      hint.hidden = false;
-    });
+  if (!back?.name)
+    void (options.suggestReportName?.() ?? Promise.resolve(undefined))
+      .catch(() => undefined)
+      .then((suggested) => {
+        input.placeholder = 'e.g. Sales_Overview_pixel_perfect';
+        if (!suggested || typed || !input.isConnected) return;
+        input.value = suggested.name;
+        input.select();
+        hint.textContent = suggested.from === 'workbook' ? "Suggested from the Tableau workbook's name." : "Suggested from the dashboard's name: the workbook's name comes from Tableau Desktop through the PixelPrint helper, which didn't answer.";
+        hint.hidden = false;
+      });
   const close = () => {
     modal.remove();
     document.removeEventListener('keydown', onKey);
@@ -152,7 +221,8 @@ function askReportName(): void {
   document.addEventListener('keydown', onKey);
   modal.addEventListener('click', (e) => e.target === modal && close());
   modal.querySelector('[data-cancel]')!.addEventListener('click', close);
-  form.addEventListener('submit', (e) => {
+  const next = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = input.value.replace(/\s+/g, ' ').trim();
     if (!name) {
@@ -162,15 +232,26 @@ function askReportName(): void {
       input.focus();
       return;
     }
-    close();
-    openPanelNow(name);
+    next.disabled = true;
+    next.textContent = 'Saving the report…';
+    try {
+      await openPanelNow({
+        id: back?.id,
+        name,
+        dashboard: options.dashboard ?? '',
+        pageSize: picks.size as PageSize,
+        orientation: picks.orient as Orientation,
+        sheets: back?.sheets ?? [], // the builder starts with an empty page
+        dashboardPicture: back?.dashboardPicture ?? false,
+      });
+      close();
+    } catch (err) {
+      error.textContent = err instanceof Error ? err.message : String(err);
+      error.hidden = false;
+      next.disabled = false;
+      next.innerHTML = `Next: build report ${svg('arrow')}`;
+    }
   });
-}
-
-/** Window: a screen that isn't built yet: say so on its Home card. */
-function markSoon(screen: WindowScreen): void {
-  const soon = root!.querySelector<HTMLElement>(`[data-action="${screen}"]`)?.parentElement?.querySelector<HTMLElement>('.soon');
-  if (soon) soon.textContent = 'Coming soon: this screen is next.';
 }
 
 function signedIn(): string | undefined {
@@ -588,26 +669,12 @@ function renderHome(email: string): void {
       </div>
       <div class="pe-home-foot">${svg('panel')}<span>Need the current export tools?</span><button type="button" class="pe-link" id="pe-open-panel">Open the export panel</button></div>
     </main>`;
-  root!.querySelector('#pe-signout')!.addEventListener('click', () => {
-    remember(undefined);
-    if (options.onSignOut) options.onSignOut(); // the window closes; the zone shows the landing page
-    else renderLanding();
-  });
-  const openPanel = () => {
-    root!.hidden = true;
-    document.documentElement.classList.remove('pe-open'); // the panel scrolls again
-    options.onOpenPanel();
-  };
-  root!.querySelector('#pe-open-panel')!.addEventListener('click', openPanel);
-  // Create report: name it, then the current flow (the export panel: pick sheets, Configure…, export)
-  root!.querySelector('[data-action="create"]')!.addEventListener('click', askReportName);
-  // UI only for now: what these open comes next
-  root!.querySelectorAll<HTMLButtonElement>('[data-action="schedule"], [data-action="saved"]').forEach((b) =>
-    b.addEventListener('click', () => {
-      const soon = b.parentElement!.querySelector<HTMLElement>('.soon')!;
-      soon.textContent = 'Coming soon: this screen is next.';
-    }),
-  );
+  root!.querySelector('#pe-signout')!.addEventListener('click', signOutHere);
+  root!.querySelector('#pe-open-panel')!.addEventListener('click', () => void openPanelNow());
+  // Create report: name and page, then pick the visuals, then the report panel
+  root!.querySelector('[data-action="create"]')!.addEventListener('click', () => askReportName());
+  root!.querySelector('[data-action="schedule"]')!.addEventListener('click', () => showSchedules());
+  root!.querySelector('[data-action="saved"]')!.addEventListener('click', () => showSaved());
 }
 
 function tile(action: string, icon: IconName, title: string, text: string, featured = false): string {

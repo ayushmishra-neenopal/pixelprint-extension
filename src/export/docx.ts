@@ -36,6 +36,12 @@ import { preparePictures, withChartImageFallback, type ChartImages, type ChartPn
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import { placeTreemapsDocx, treemapMarker, treemapsOf } from './officeTreemap';
 import type { ChartPicture } from '../charts/model';
+import { HeightRule } from 'docx';
+import { fitText, HEAD_PT, placedCharts, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
+import type { PageGeometry } from '../builder/model';
+import { styleNumbers } from '../report/model';
+import { cleanColumnName } from '../report/columns';
+import { cellStyle, rowStyle } from '../report/conditional';
 
 // Phase 5e: the report as an editable Word document (≈ Power BI paginated → Word export).
 // Same content and decisions as the PDF: cover, contents, one section per sheet with its
@@ -91,6 +97,33 @@ function docxLayout(ctx: ReportContext, sheets: SheetData[], options: PdfOptions
 
 async function buildDocxOnce(ctx: ReportContext, sheets: SheetData[], layout: DocxLayout, images: ChartImages, failed: Set<ChartModel>): Promise<Blob> {
   const { items, landscape, w, h, usable } = layout;
+  const { brand, ink, logo, generated, page, watermark, header, footer } = docxDecor(ctx, landscape, w, h, usable);
+  const sections: ISectionOptions[] = [];
+  if (ctx.coverPage) {
+    // own section without header/footer (no page number on the cover); watermark kept
+    sections.push({
+      properties: { page },
+      headers: { default: new Header({ children: watermark }) },
+      children: coverChildren(ctx, generated, logo, brand, usable),
+    });
+  }
+  const body: Array<Paragraph | Table | TableOfContents> = [];
+  if (ctx.contents) {
+    body.push(heading('Contents', ink, 32, false));
+    body.push(new TableOfContents('Contents', { hyperlink: true, headingStyleRange: ctx.contentsGroups ?? true ? '1-2' : '1-1' }));
+    body.push(new Paragraph({ text: '', pageBreakBefore: false }));
+  }
+  items.forEach((it, i) => {
+    const newPage = i > 0 || !!ctx.contents;
+    const sheet = it.form ? formChildren(ctx, it.form, generated, brand, usable, newPage) : sheetChildren(ctx, it.table!, generated, brand, usable, newPage);
+    body.push(...withChart(sheet, it.chart, usable, images, failed));
+  });
+  sections.push({ properties: { page }, headers: { default: header }, footers: { default: footer }, children: body });
+  return packDocx(ctx, sheets, sections, ink, items.some((it) => it.chart?.model?.series.some((s) => s.kind === 'area')));
+}
+
+/** The page, the running header (logo, title, watermark) and footer (text, page X of Y). */
+function docxDecor(ctx: ReportContext, landscape: boolean, w: number, h: number, usable: number, margins?: { top: number; bottom: number; left: number; right: number }) {
   const brand = hex(ctx.brandColor); // fills, rules, watermark
   const ink = hex(brandTextColor(ctx.brandColor)); // brand-coloured text, readable for light colours
   const logo = logoImage(ctx.logo);
@@ -98,7 +131,7 @@ async function buildDocxOnce(ctx: ReportContext, sheets: SheetData[], layout: Do
 
   const page = {
     size: { width: w, height: h, orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
-    margin: { top: MARGIN + 360, bottom: MARGIN + 240, left: MARGIN, right: MARGIN, header: 360, footer: 360 },
+    margin: { ...(margins ?? { top: MARGIN + 360, bottom: MARGIN + 240, left: MARGIN, right: MARGIN }), header: 360, footer: 360 },
   };
   const watermark = ctx.watermark
     ? [new Paragraph({ children: [new TextWatermark({ text: ctx.watermark, color: brand, opacity: 0.12, bold: true })] })]
@@ -126,28 +159,11 @@ async function buildDocxOnce(ctx: ReportContext, sheets: SheetData[], layout: Do
     ],
   });
 
-  const sections: ISectionOptions[] = [];
-  if (ctx.coverPage) {
-    // own section without header/footer (no page number on the cover); watermark kept
-    sections.push({
-      properties: { page },
-      headers: { default: new Header({ children: watermark }) },
-      children: coverChildren(ctx, generated, logo, brand, usable),
-    });
-  }
-  const body: Array<Paragraph | Table | TableOfContents> = [];
-  if (ctx.contents) {
-    body.push(heading('Contents', ink, 32, false));
-    body.push(new TableOfContents('Contents', { hyperlink: true, headingStyleRange: ctx.contentsGroups ?? true ? '1-2' : '1-1' }));
-    body.push(new Paragraph({ text: '', pageBreakBefore: false }));
-  }
-  items.forEach((it, i) => {
-    const newPage = i > 0 || !!ctx.contents;
-    const sheet = it.form ? formChildren(ctx, it.form, generated, brand, usable, newPage) : sheetChildren(ctx, it.table!, generated, brand, usable, newPage);
-    body.push(...withChart(sheet, it.chart, usable, images, failed));
-  });
-  sections.push({ properties: { page }, headers: { default: header }, footers: { default: footer }, children: body });
+  return { brand, ink, logo, generated, page, watermark, header, footer };
+}
 
+/** The document: styles, sections; editable treemaps and see-through areas patched in. */
+async function packDocx(ctx: ReportContext, sheets: SheetData[], sections: ISectionOptions[], ink: string, hasAreas: boolean): Promise<Blob> {
   const doc = new Document({
     creator: 'PixelPrint',
     title: ctx.title,
@@ -175,8 +191,196 @@ async function buildDocxOnce(ctx: ReportContext, sheets: SheetData[], layout: Do
   }
   // 5c-3: docx draws areas solid, so in a split chart the last area hides the others. Give each
   // area series' fill some transparency, as the PDF and PowerPoint have (G38)
-  if (!items.some((it) => it.chart?.model?.series.some((s) => s.kind === 'area'))) return blob;
+  if (!hasAreas) return blob;
   return seeThroughAreas(blob);
+}
+
+// ---------- the report builder's pages: each page a borderless grid table ----------
+
+/**
+ * The builder's layout in Word: the page's usable area is the PDF's (same margins), and each
+ * page is a borderless table on the 12-column grid. Visuals side by side share a table row
+ * (as tall as they are on the page); visuals stacked in the same columns share a cell. Native
+ * Word charts, Tableau's pictures, tables with the rows that fit (the rest on the
+ * continuation pages the plan added).
+ */
+export async function buildDocxPlaced(ctx: ReportContext, plan: PlacedPlan): Promise<Blob> {
+  const sheets = plan.pages.flatMap((p) => p.items.map((i) => i.data));
+  await preparePictures(sheets);
+  treemapsOf(sheets);
+  const charts = placedCharts(plan);
+  const sizes = new Map(charts.map(({ model, item }) => [model, { width: Math.round((item.box.width * 96) / 72), plotHeight: Math.max(110, Math.round(((item.box.height - HEAD_PT - 34) * 96) / 72)) }] as const));
+  return withChartImageFallback(
+    charts.map((c) => c.model),
+    (m) => sizes.get(m) ?? { width: 600, plotHeight: 300 },
+    (images, failed) => buildDocxPlacedOnce(ctx, plan, sheets, images, failed),
+  );
+}
+
+async function buildDocxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets: SheetData[], images: ChartImages, failed: Set<ChartModel>): Promise<Blob> {
+  const g = plan.geometry;
+  const twips = (pt: number) => Math.round(pt * 20);
+  const usable = twips(g.usable.width);
+  const { brand, ink, logo, generated, page, watermark, header, footer } = docxDecor(ctx, g.landscape, twips(g.landscape ? g.height : g.width), twips(g.landscape ? g.width : g.height), usable, {
+    top: twips(g.usable.y),
+    bottom: twips(g.height - g.usable.y - g.usable.height),
+    left: twips(g.usable.x),
+    right: twips(g.width - g.usable.x - g.usable.width),
+  });
+  const sections: ISectionOptions[] = [];
+  if (ctx.coverPage) sections.push({ properties: { page }, headers: { default: new Header({ children: watermark }) }, children: coverChildren(ctx, generated, logo, brand, usable) });
+  const body: Array<Paragraph | Table> = [];
+  plan.pages.forEach((pg, i) => {
+    if (i > 0) body.push(new Paragraph({ pageBreakBefore: true, spacing: { before: 0, after: 0 }, children: [] }));
+    body.push(placedPageTable(ctx, pg, g, ink, images, failed));
+  });
+  sections.push({ properties: { page }, headers: { default: header }, footers: { default: footer }, children: body });
+  return packDocx(ctx, sheets, sections, ink, sheets.some((d) => d.chart?.model?.series.some((s) => s.kind === 'area')));
+}
+
+/** One page: bands of visuals that share vertical space, as rows of a 12-column borderless table. */
+function placedPageTable(ctx: ReportContext, pg: PlacedPage, g: PageGeometry, ink: string, images: ChartImages, failed: Set<ChartModel>): Table {
+  const colW = (g.usable.width / 12) * 20; // twips
+  const toCol = (x: number) => Math.round(((x - g.usable.x) / g.usable.width) * 12);
+  const none = { style: BorderStyle.NONE, size: 0, color: 'auto' };
+  // each item's grid columns and its top / bottom (points)
+  const items = pg.items.map((it) => ({ it, c0: Math.max(0, toCol(it.box.x - 4)), c1: Math.min(12, toCol(it.box.x + it.box.width + 4)), top: it.box.y, bottom: it.box.y + it.box.height }));
+  // bands: items whose vertical ranges overlap (transitively)
+  const sorted = [...items].sort((a, b) => a.top - b.top);
+  const bands: Array<typeof items> = [];
+  for (const x of sorted) {
+    const band = bands.find((b) => b.some((y) => x.top < y.bottom - 1 && y.top < x.bottom - 1));
+    if (band) band.push(x);
+    else bands.push([x]);
+  }
+  const rows: TableRow[] = [];
+  let cursor = g.usable.y;
+  const emptyCell = (span: number) => new TableCell({ width: { size: Math.round(colW * span), type: WidthType.DXA }, columnSpan: span > 1 ? span : undefined, borders: { top: none, bottom: none, left: none, right: none }, children: [new Paragraph({ children: [] })] });
+  for (const band of bands) {
+    const top = Math.min(...band.map((b) => b.top));
+    const bottom = Math.max(...band.map((b) => b.bottom));
+    if (top - cursor > 4) rows.push(new TableRow({ height: { value: Math.round((top - cursor) * 20), rule: HeightRule.EXACT }, children: [emptyCell(12)] }));
+    // cells: items whose columns overlap share one (stacked top to bottom)
+    const groups: Array<{ c0: number; c1: number; members: typeof items }> = [];
+    for (const x of [...band].sort((a, b) => a.c0 - b.c0)) {
+      const grp = groups.find((gr) => x.c0 < gr.c1 && gr.c0 < x.c1);
+      if (grp) {
+        grp.members.push(x);
+        grp.c0 = Math.min(grp.c0, x.c0);
+        grp.c1 = Math.max(grp.c1, x.c1);
+      } else groups.push({ c0: x.c0, c1: x.c1, members: [x] });
+    }
+    groups.sort((a, b) => a.c0 - b.c0);
+    const cells: TableCell[] = [];
+    let col = 0;
+    for (const grp of groups) {
+      if (grp.c0 > col) cells.push(emptyCell(grp.c0 - col));
+      const span = Math.max(1, grp.c1 - grp.c0);
+      const width = Math.round(colW * span) - 140; // the cell's margins
+      const children: Array<Paragraph | Table> = [];
+      let y = top;
+      for (const m of grp.members.sort((a, b) => a.top - b.top)) {
+        if (m.top - y > 4) children.push(new Paragraph({ spacing: { before: Math.round((m.top - y) * 20), after: 0 }, children: [] }));
+        children.push(...placedChildren(ctx, m.it, width, ink, images, failed));
+        y = m.bottom;
+      }
+      cells.push(new TableCell({ width: { size: Math.round(colW * span), type: WidthType.DXA }, columnSpan: span > 1 ? span : undefined, borders: { top: none, bottom: none, left: none, right: none }, margins: { left: 70, right: 70, top: 0, bottom: 0 }, children }));
+      col = grp.c0 + span;
+    }
+    if (col < 12) cells.push(emptyCell(12 - col));
+    rows.push(new TableRow({ height: { value: Math.round((bottom - top) * 20), rule: HeightRule.ATLEAST }, cantSplit: true, children: cells }));
+    cursor = bottom;
+  }
+  if (!rows.length) rows.push(new TableRow({ children: [emptyCell(12)] }));
+  return new Table({
+    rows,
+    columnWidths: Array(12).fill(Math.round(colW)),
+    width: { size: Math.round(colW * 12), type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    borders: { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none },
+  });
+}
+
+/** A placed visual in its cell: its heading, then the table, chart or picture, `width` twips wide. */
+function placedChildren(ctx: ReportContext, it: PlacedItem, width: number, ink: string, images: ChartImages, failed: Set<ChartModel>): Array<Paragraph | Table> {
+  if (it.kind === 'text') return textDocx(it.text!);
+  const title = it.continued ? `${it.title} (continued)` : it.title;
+  const rows = it.kind === 'table' && it.rowsTotal && (it.continued || it.data.rows.length < it.rowsTotal) ? `   rows ${(it.rowsFrom ?? 0) + 1}–${(it.rowsFrom ?? 0) + it.data.rows.length} of ${it.rowsTotal.toLocaleString(REPORT_LOCALE)}` : '';
+  const head = new Paragraph({ keepNext: true, spacing: { before: 0, after: 60 }, children: [new TextRun({ text: title, bold: true, size: 18, color: ink, font: FONT }), ...(rows ? [new TextRun({ text: rows, size: 14, color: MUTED, font: FONT })] : [])] });
+  const hPx = Math.round(((it.box.height - HEAD_PT - 6) * 96) / 72);
+  const wPx = Math.round(width * PX_PER_TWIP);
+  const picture = (png: { data: Uint8Array; width: number; height: number }, name: string, marker = '') => {
+    const k = Math.min(wPx / png.width, hPx / png.height);
+    return new Paragraph({ children: [new ImageRun({ type: 'png', data: png.data, transformation: { width: Math.round(png.width * k), height: Math.round(png.height * k) }, altText: { name, description: `Chart: ${name}${marker}`, title: name } })] });
+  };
+  if (it.kind === 'note') return [head, note(it.note ?? '')];
+  if (it.kind === 'table') return [head, placedTableDocx(ctx, it.data, width)];
+  const chart = it.data.chart!;
+  if (!chart.model && chart.table) return [head, ...crossTableBlock({ ...chart.table, title: '' }, width)];
+  if (!chart.model && chart.picture?.png) {
+    const pic = chart.picture;
+    const native = pic.pie || pic.scatter ? shapeChartRun(pic, width) : undefined;
+    return [head, native ? new Paragraph({ children: [native] }) : picture(pic.png!, pic.title, pic.treemap ? ' ' + treemapMarker(pic.treemap.key!) : '')];
+  }
+  const m = chart.model;
+  if (!m) return [head, note(`Chart not drawn: ${chart.problem ?? 'it could not be built'}`)];
+  const png = images.get(m);
+  if (png) return [head, picture(png, m.title)];
+  const fitted = { ...m, height: Math.max(90, Math.round(((hPx - 20) * 72) / 96)) };
+  const panels = fitted.panels ? panelModels(fitted) : undefined;
+  const labelled = fitted.labels && Math.max(...(panels ?? [fitted]).map((p) => p.categories.length * p.series.length)) <= MAX_LABELLED_POINTS;
+  try {
+    return [head, ...(panels ? panelTable(fitted, panels, width, labelled, false) : [new Paragraph({ children: [new ChartRun(chartOptions(fitted, width, labelled))] })])];
+  } catch (err) {
+    failed.add(m); // drawn again as a picture
+    return [head, note(`The chart couldn't be drawn in Word: ${err instanceof Error ? err.message : String(err)}`)];
+  }
+}
+
+/** A text box: a Word paragraph per paragraph (alignment, a bullet), runs bold / italic / underlined / coloured. */
+function textDocx(t: NonNullable<PlacedItem['text']>): Paragraph[] {
+  const size = Math.round(t.size * 2); // half-points
+  return t.paragraphs.map(
+    (p) =>
+      new Paragraph({
+        alignment: p.align === 'center' ? AlignmentType.CENTER : p.align === 'right' ? AlignmentType.RIGHT : AlignmentType.LEFT,
+        spacing: { before: 0, after: 40 },
+        ...(p.bullet ? { indent: { left: 280, hanging: 200 } } : {}),
+        children: [
+          ...(p.bullet ? [new TextRun({ text: '•\t', size, font: FONT })] : []),
+          ...p.runs.map((r) => new TextRun({ text: r.text, bold: r.bold, italics: r.italic, ...(r.underline ? { underline: {} } : {}), color: r.color ? hex(r.color) : undefined, size, font: FONT })),
+        ],
+      }),
+  );
+}
+
+/** A placed table: one line per row, widths by content, the report's number style and colour rules. */
+function placedTableDocx(ctx: ReportContext, raw: SheetData, width: number): Table {
+  const data = styleNumbers(raw, ctx);
+  const size = 15; // half-points: 7.5 pt
+  const headers = data.columns.map((c) => c.label ?? cleanColumnName(c.name));
+  const want = headers.map((h, i) => Math.max(4, Math.min(30, h.length * 0.8), ...data.rows.map((r) => r[i]?.text.length ?? 0)));
+  const total = want.reduce((a, b) => a + b, 0) || 1;
+  const widths = want.map((w) => Math.floor((w / total) * width));
+  const numeric = (i: number) => data.rows.some((r) => typeof r[i]?.value === 'number');
+  const headFill = themeOf(ctx.theme).headerFill ? hex(ctx.brandColor) : undefined;
+  const rows = [
+    new TableRow({
+      tableHeader: true,
+      children: headers.map((h, i) => cell(h, widths[i], { align: numeric(i) ? 'right' : 'left', bold: true, size, fill: headFill, color: headFill ? hex(contrastText(ctx.brandColor)) : '1F2933' })),
+    }),
+    ...data.rows.map((r) => {
+      const rs = rowStyle(data.columns, r);
+      return new TableRow({
+        cantSplit: true,
+        children: r.map((c, i) => {
+          const st = cellStyle(data.columns[i], c, rs, !!ctx.negativeRed);
+          return cell(fitText(c?.text ?? '', (widths[i] - 140) / 20, 7.5), widths[i], { align: typeof c?.value === 'number' ? 'right' : 'left', size, bold: !!st?.bold, color: st?.color ? hex(st.color) : undefined, fill: st?.fill ? hex(st.fill) : undefined, padY: 10 });
+        }),
+      });
+    }),
+  ];
+  return table(rows, widths, themeOf(ctx.theme).rowLines);
 }
 
 /** In every chart part, each area series' fill gets an alpha: 35 % when there are several, 50 % alone. */

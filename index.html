@@ -51,7 +51,19 @@
       </section>
 
       <section>
-        <h2>Sheets in the report</h2>
+        <div class="vis-head">
+          <h2>Visuals</h2>
+          <span id="vis-count" class="hint"></span>
+          <span class="vis-actions">
+            <button type="button" class="ghost small" id="vis-all">Select all</button>
+            <button type="button" class="ghost small" id="vis-none">Clear</button>
+          </span>
+        </div>
+        <div id="visual-cards" class="vis-grid"></div>
+      </section>
+
+      <section>
+        <h2>In the report</h2>
         <div id="sheets" class="sheet-list"></div>
       </section>
 
@@ -101,6 +113,9 @@
         <ol id="log" class="log"></ol>
       </details>
     </main>
+
+    <!-- the report builder (src/builder/builder.ts): shown instead of the panel while a report is open -->
+    <div id="builder" hidden></div>
 
     <div id="toasts" class="toasts"></div>
 

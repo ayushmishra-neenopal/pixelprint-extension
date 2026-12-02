@@ -33,11 +33,21 @@ import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
 import { readSheetSpec, type SheetSpec } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
-import { workbookName } from './tableau/viewImage';
+import { captureSheet, imageSvg, workbookName } from './tableau/viewImage';
+import { cleanDashboardImage } from './tableau/cleanDashboard';
+import { keepFile, saveReport, StoreOffline, type FileFormat, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
 import { friendlyError, startProgress, toast } from './ui/feedback';
 import { icon, iconEl } from './ui/icons';
+import { chartPreview as previewChart, tablePreview } from './ui/preview';
+import { mountBuilder, type BlockContent, type Builder } from './builder/builder';
+import { autoLayout, cleanLayout, contentsOf, emptyLayout, readingOrder } from './builder/model';
+import { drawPlacedCharts, placedBlocks, planPlaced, type PlacedSource } from './export/placed';
+import { defaultColumn } from './report/template';
+import { defaultAgg, isDateType, isNumberType } from './charts/model';
+import { suggestFromSpec } from './charts/suggest';
+import { describeTableauVisual } from './charts/tableauVisual';
 import { FORMATS, setupExportMenu, setupSizeModes, type ReportFormat } from './ui/panelChrome';
 import { setupGuide } from './ui/guide';
 import { addRecentFile, reopenEntry, showEntry, signOutInZone, type FrameControl, type WindowScreen } from './app/entry';
@@ -66,6 +76,33 @@ const isAuthoring = () => tableau.extensions.environment?.mode === 'authoring';
 const IN_WINDOW = new URLSearchParams(location.search).has('window');
 /** The name given at "Create report": the report's name in the panel and its exported files' names. */
 let reportName: string | undefined;
+/** The report being built (Create report / a saved report): exports are kept in its folder. */
+let currentReport: ReportSetup | undefined;
+/** The whole dashboard as a full-page picture, first in the report (PDF, PowerPoint, Word, Excel). */
+let dashboardPicture = false;
+/** The sheets and previews last read (the visual cards re-draw from them when one is selected). */
+let lastSheets: Worksheet[] = [];
+let lastPreviews: Array<SheetData | Error> = [];
+/** The visual cards' pictures: Tableau's image through the helper ('dashboard' or the sheet's name); null = none. */
+const thumbs = new Map<string, string | null>();
+let thumbsLoading = false;
+/** The report builder, while a report is open (it replaces the panel's sheet list). */
+let builder: Builder | undefined;
+/** Each sheet's rows as last read (the builder draws its blocks from them). */
+const rawPreviews = new Map<string, SheetData>();
+/** Each sheet's design (Rows, Columns, Marks), read once: suggests charts, explains Tableau visuals. */
+const specs = new Map<string, Promise<SheetSpec | undefined>>();
+let saveTimer = 0;
+/** PixelPrint's own zones (left out of the dashboard picture): this page's, or the one that opened this window. */
+const pixelprintZoneIds: number[] = [];
+
+/** Tableau's picture of the dashboard without PixelPrint in it (`forExport`: a floating PixelPrint is hidden for it). */
+function dashboardShot(forExport = false) {
+  if (!dashboard) return Promise.resolve(undefined);
+  const own = (tableau.extensions as { dashboardObjectId?: number }).dashboardObjectId;
+  const ids = typeof own === 'number' ? [...pixelprintZoneIds, own] : pixelprintZoneIds;
+  return cleanDashboardImage(dashboard, ids, forExport);
+}
 
 /** "Create report" suggests the Tableau workbook's name + "_pixel_perfect" (the dashboard's, without the helper). */
 async function suggestReportName(fallback: string): Promise<{ name: string; from: 'workbook' | 'dashboard' }> {
@@ -116,7 +153,8 @@ async function openWindow(screen: WindowScreen = 'home'): Promise<void> {
     url.searchParams.set('window', '1');
     const size = windowSize();
     url.searchParams.set('asked', `${size.width}x${size.height}`);
-    const reply = await tableau.extensions.ui.displayDialogAsync(url.href, JSON.stringify({ email, screen }), { ...size, dialogStyle: tableau.DialogStyle.Window });
+    // the zone's id goes along: the window leaves PixelPrint out of the dashboard picture
+    const reply = await tableau.extensions.ui.displayDialogAsync(url.href, JSON.stringify({ email, screen, zoneId: tableau.extensions.dashboardObjectId }), { ...size, dialogStyle: tableau.DialogStyle.Window });
     const result = JSON.parse(reply || '{}') as { action?: string };
     if (result.action === 'signout') signOutInZone();
   } catch (err) {
@@ -241,7 +279,8 @@ async function start(): Promise<void> {
     let email = '';
     let screen: WindowScreen = 'home';
     try {
-      const sent = JSON.parse(windowPayload || '{}') as { email?: string; screen?: WindowScreen };
+      const sent = JSON.parse(windowPayload || '{}') as { email?: string; screen?: WindowScreen; zoneId?: number };
+      if (typeof sent.zoneId === 'number') pixelprintZoneIds.push(sent.zoneId);
       email = sent.email ?? '';
       screen = sent.screen ?? 'home';
     } catch {
@@ -254,11 +293,19 @@ async function start(): Promise<void> {
       dashboard: dashboard.name,
       email,
       screen,
-      onOpenPanel: (name) => {
-        reportName = name;
-        log(name ? `Creating report "${name}"` : 'Export panel opened from Home');
+      onOpenPanel: () => {
+        currentReport = undefined;
+        reportName = undefined;
+        hideBuilder();
+        log('Export panel opened from Home');
         updateReportLine();
       },
+      onOpenReport: (setup) => openReport(setup),
+      listSheets: () => dashboard?.worksheets.map((w) => w.name) ?? [],
+      pageDefaults: () => ({
+        pageSize: (document.getElementById('page-size') as HTMLSelectElement).value as PageSize,
+        orientation: (document.getElementById('orientation') as HTMLSelectElement).value as Orientation,
+      }),
       suggestReportName: () => suggestReportName(dashboard?.name ?? ''),
       onSignOut: () => tableau.extensions.ui.closeDialog(JSON.stringify({ action: 'signout' })),
     });
@@ -273,6 +320,16 @@ async function start(): Promise<void> {
 
   renderEnvironment();
   exportMenu = setupExportMenu((f) => void exportReport(f));
+  document.getElementById('vis-all')!.addEventListener('click', () => {
+    for (const w of dashboard!.worksheets) includeInReport.set(w.name, true);
+    dashboardPicture = true;
+    renderSheets(lastSheets, lastPreviews);
+  });
+  document.getElementById('vis-none')!.addEventListener('click', () => {
+    for (const w of dashboard!.worksheets) includeInReport.set(w.name, false);
+    dashboardPicture = false;
+    renderSheets(lastSheets, lastPreviews);
+  });
   const refreshButton = document.getElementById('refresh') as HTMLButtonElement;
   refreshButton.disabled = false;
   refreshButton.addEventListener('click', () => void refresh('manual refresh'));
@@ -367,9 +424,10 @@ async function refresh(reason: string): Promise<void> {
       const setting = sheetSetting(sheet.name);
       const chart = wantsChart(setting);
       previews.push(
-        // 5c: a chart needs more than the table preview's first rows to be right
-        await readSheetPreview(sheet, chart ? CHART_PREVIEW_ROWS : PREVIEW_ROWS)
+        // 5c: a chart needs more than the table preview's first rows to be right (the builder: any block may be a chart)
+        await readSheetPreview(sheet, chart || builder ? CHART_PREVIEW_ROWS : PREVIEW_ROWS)
           .then(async (raw) => {
+            rawPreviews.set(sheet.name, raw);
             const d = applyColumns(firstRows(raw, PREVIEW_ROWS), setting);
             if (chart) d.chart = await sheetChart(sheet, raw, setting);
             return d;
@@ -382,6 +440,7 @@ async function refresh(reason: string): Promise<void> {
     renderFilters(filters);
     renderParameters(params.values);
     renderSheets(sheets, previews);
+    builder?.refreshData();
 
     const ms = Math.round(performance.now() - started);
     document.getElementById('updated')!.textContent = `Updated ${new Date().toLocaleTimeString()}`;
@@ -412,7 +471,7 @@ function updateReportLine(): void {
   document.getElementById('report-line')!.textContent = reportName || template?.title.trim() || dashboard.name;
   const size = (document.getElementById('page-size') as HTMLSelectElement).selectedOptions[0]?.textContent ?? '';
   const orient = (document.getElementById('orientation') as HTMLSelectElement).value;
-  document.getElementById('report-sub')!.textContent = `${ticked} of ${total} sheet${total === 1 ? '' : 's'} in the report, ${size} ${orient === 'auto' ? '' : orient}`.trim();
+  document.getElementById('report-sub')!.textContent = `${ticked} of ${total} sheet${total === 1 ? '' : 's'}${dashboardPicture ? ' + the dashboard picture' : ''} in the report, ${size} ${orient === 'auto' ? '' : orient}`.trim();
 }
 
 function renderFilters(filters: AppliedFilter[]): void {
@@ -448,9 +507,124 @@ function renderParameters(params: ParameterValue[]): void {
   );
 }
 
+/**
+ * The Build page's visual cards: the dashboard (a full-page picture) and each worksheet, with
+ * Tableau's picture of it when the helper can get one, and a Select button. Selected ones are
+ * listed below ("In the report") with their previews and settings.
+ */
+function renderVisualCards(sheets: Worksheet[], previews: Array<SheetData | Error>): void {
+  const grid = document.getElementById('visual-cards')!;
+  const ICON_DASHBOARD = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9h17M11 9v11M14 12.5h3.5M14 16h3.5"/></svg>';
+  const ICON_CHART = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="12" width="4" height="8.5" rx="1"/><rect x="10" y="7.5" width="4" height="13" rx="1"/><rect x="16.5" y="3.5" width="4" height="17" rx="1"/></svg>';
+  const ICON_TABLE = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10"/></svg>';
+  const card = (key: string, title: string, meta: string, on: boolean, fallback: string, toggle: () => void) => {
+    const el = document.createElement('article');
+    el.className = `vis-card${on ? ' on' : ''}${key === 'dashboard' ? ' board' : ''}`;
+    el.dataset.thumb = key;
+    const pic = document.createElement('div');
+    pic.className = 'vis-thumb';
+    pic.innerHTML = thumbHtml(key, fallback);
+    const body = document.createElement('div');
+    body.className = 'vis-body';
+    body.append(Object.assign(document.createElement('b'), { textContent: title, title }), Object.assign(document.createElement('small'), { textContent: meta }));
+    const button = Object.assign(document.createElement('button'), { type: 'button', className: 'vis-select' });
+    button.setAttribute('aria-pressed', String(on));
+    button.innerHTML = on ? `${icon('check')} Selected` : 'Select';
+    el.append(pic, body, button);
+    el.addEventListener('click', toggle);
+    return el;
+  };
+  const cards: HTMLElement[] = [];
+  if (dashboard) {
+    cards.push(
+      card('dashboard', dashboard.name, 'The whole dashboard, as one page', dashboardPicture, ICON_DASHBOARD, () => {
+        dashboardPicture = !dashboardPicture;
+        renderSheets(lastSheets, lastPreviews);
+      }),
+    );
+  }
+  sheets.forEach((sheet, i) => {
+    const data = previews[i];
+    const on = includeInReport.get(sheet.name) ?? false;
+    const title = template ? sheetTitle(template, sheet.name) : sheet.name;
+    const meta = data instanceof Error ? "Couldn't read it" : data.totalRows === 0 ? 'No rows for these filters' : `${data.totalRows.toLocaleString()} ${data.totalRows === 1 ? 'row' : 'rows'}${data.chart ? ', with a chart' : ''}`;
+    const fallback = !(data instanceof Error) && (data.chart || data.columns.length <= 2) ? ICON_CHART : ICON_TABLE;
+    cards.push(
+      card(sheet.name, title, meta, on, fallback, () => {
+        includeInReport.set(sheet.name, !on);
+        renderSheets(lastSheets, lastPreviews);
+      }),
+    );
+  });
+  grid.replaceChildren(...cards);
+  const picked = sheets.filter((s) => includeInReport.get(s.name)).length + (dashboardPicture ? 1 : 0);
+  document.getElementById('vis-count')!.textContent = `${picked} of ${sheets.length + (dashboard ? 1 : 0)} selected`;
+  void loadThumbs();
+}
+
+/** A card's picture: Tableau's image once loaded, else the kind's icon. */
+function thumbHtml(key: string, fallback: string): string {
+  const url = thumbs.get(key);
+  if (url) return `<img alt="" src="${url}" />`;
+  return `<span class="vis-ph">${fallback}<small>${thumbs.has(key) ? 'No preview' : 'Loading preview…'}</small></span>`;
+}
+
+/** Tableau's pictures of the visuals, one at a time (each is Tableau drawing the view). */
+async function loadThumbs(): Promise<void> {
+  if (thumbsLoading || !dashboard) return;
+  thumbsLoading = true;
+  try {
+    const keys = ['dashboard', ...dashboard.worksheets.map((w) => w.name)].filter((k) => !thumbs.has(k));
+    for (const key of keys) {
+      const shot = key === 'dashboard' ? await dashboardShot() : await captureSheet(key);
+      thumbs.set(key, shot ? `data:image/png;base64,${shot.base64}` : null);
+      const box = document.querySelector<HTMLElement>(`.vis-card[data-thumb="${CSS.escape(key)}"] .vis-thumb`);
+      if (box) {
+        if (shot) box.innerHTML = thumbHtml(key, '');
+        else box.querySelector('small')?.replaceChildren('No preview');
+      }
+    }
+  } finally {
+    thumbsLoading = false;
+  }
+}
+
+/** The first row of the sheet list: the whole dashboard as a full-page picture, ticked or not. */
+function dashboardPictureRow(): HTMLElement {
+  const item = document.createElement('div');
+  item.className = 'sheet-row board-row';
+  item.classList.toggle('off', !dashboardPicture);
+  const head = document.createElement('div');
+  head.className = 'sheet-head';
+  const label = document.createElement('label');
+  const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: dashboardPicture });
+  box.addEventListener('change', () => {
+    dashboardPicture = box.checked;
+    renderSheets(lastSheets, lastPreviews);
+  });
+  label.append(box, Object.assign(document.createElement('span'), { className: 'sheet-name', textContent: 'Dashboard picture' }));
+  const meta = Object.assign(document.createElement('span'), {
+    className: 'sheet-meta',
+    textContent: 'The whole dashboard as one page, first in PDF, PowerPoint, Word and Excel',
+  });
+  head.append(label, meta);
+  item.append(head);
+  return item;
+}
+
 /** One row per worksheet: tick (in the report or not), name, size and preview (6a). CSV is in the Export menu. */
 function renderSheets(sheets: Worksheet[], previews: Array<SheetData | Error>): void {
+  lastSheets = sheets;
+  lastPreviews = previews;
   const container = document.getElementById('sheets')!;
+  sheets.forEach((sheet, i) => {
+    if (includeInReport.has(sheet.name)) return;
+    // default from the template; sheets it doesn't know: tables in, single-column text sheets out
+    const data = previews[i];
+    const fromTemplate = template?.sheets.find((s) => s.name === sheet.name)?.include;
+    includeInReport.set(sheet.name, fromTemplate ?? (!(data instanceof Error) && data.columns.length > 1));
+  });
+  renderVisualCards(sheets, previews);
   if (sheets.length === 0) {
     const box = document.createElement('div');
     box.className = 'empty';
@@ -469,25 +643,28 @@ function renderSheets(sheets: Worksheet[], previews: Array<SheetData | Error>): 
     previewsInitialised = true;
   }
 
+  const chosen = sheets.map((sheet, i) => ({ sheet, data: previews[i] })).filter(({ sheet }) => includeInReport.get(sheet.name));
+  if (!chosen.length && !dashboardPicture) {
+    const box = document.createElement('div');
+    box.className = 'empty';
+    box.append(Object.assign(document.createElement('b'), { textContent: 'Nothing in the report yet' }), document.createTextNode('Select visuals above to add them.'));
+    container.replaceChildren(box);
+    updateReportLine();
+    return;
+  }
   container.replaceChildren(
-    ...sheets.map((sheet, i) => {
-      const data = previews[i];
+    ...(dashboardPicture ? [dashboardPictureRow()] : []),
+    ...chosen.map(({ sheet, data }) => {
       const item = document.createElement('div');
       item.className = 'sheet-row';
       const head = document.createElement('div');
       head.className = 'sheet-head';
 
-      if (!includeInReport.has(sheet.name)) {
-        // default from the template; sheets it doesn't know: tables in, single-column text sheets out
-        const fromTemplate = template?.sheets.find((s) => s.name === sheet.name)?.include;
-        includeInReport.set(sheet.name, fromTemplate ?? (!(data instanceof Error) && data.columns.length > 1));
-      }
       const label = document.createElement('label');
-      const include = Object.assign(document.createElement('input'), { type: 'checkbox', checked: includeInReport.get(sheet.name)! });
+      const include = Object.assign(document.createElement('input'), { type: 'checkbox', checked: true, title: 'Untick to take it out of the report' });
       include.addEventListener('change', () => {
         includeInReport.set(sheet.name, include.checked);
-        item.classList.toggle('off', !include.checked);
-        updateReportLine();
+        renderSheets(lastSheets, lastPreviews); // its card is unselected, its row goes
       });
       const name = document.createElement('span');
       name.className = 'sheet-name';
@@ -557,92 +734,14 @@ function renderSheets(sheets: Worksheet[], previews: Array<SheetData | Error>): 
   updateReportLine();
 }
 
-/**
- * 5c: the sheet's chart in the panel, drawn at the panel's width with the same model as the
- * PDF. The chart library loads on first use.
- */
-function previewChart(chart: SheetChart): HTMLElement {
-  const figure = document.createElement('figure');
-  figure.className = 'preview-chart';
-  if (!chart.model && chart.table) {
-    // "Tableau visual from the sheet": a text / highlight table
-    const t = chart.table;
-    const caption = document.createElement('figcaption');
-    caption.append(Object.assign(document.createElement('b'), { textContent: t.title }));
-    figure.append(caption);
-    void import('./charts/crossTable').then(({ crossTableElement }) => figure.append(crossTableElement(t), ...t.notes.map((n) => Object.assign(document.createElement('p'), { className: 'hint', textContent: n }))));
-    return figure;
-  }
-  if (!chart.model && chart.picture) {
-    // "Tableau visual from the sheet": Tableau's own drawing
-    const p = chart.picture;
-    const caption = document.createElement('figcaption');
-    caption.append(Object.assign(document.createElement('b'), { textContent: p.title }));
-    const src = p.captured && p.png ? `data:image/png;base64,${p.png.base64}` : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.svg)}`;
-    const img = Object.assign(document.createElement('img'), { alt: `Chart: ${p.title}`, src });
-    img.style.maxWidth = '100%';
-    figure.append(caption, img, ...p.notes.map((n) => Object.assign(document.createElement('p'), { className: 'hint', textContent: n })));
-    return figure;
-  }
-  if (!chart.model) {
-    figure.appendChild(Object.assign(document.createElement('p'), { className: 'hint warn', textContent: `Chart not drawn: ${chart.problem ?? 'it could not be built'}. The PDF prints the table instead.` }));
-    return figure;
-  }
-  const m = chart.model;
-  const caption = document.createElement('figcaption');
-  caption.append(Object.assign(document.createElement('b'), { textContent: m.title }));
-  if (m.caption) caption.append(Object.assign(document.createElement('small'), { textContent: m.caption }));
-  const img = Object.assign(document.createElement('img'), { alt: `Chart: ${m.title}` });
-  figure.append(caption, img, ...m.notes.map((n) => Object.assign(document.createElement('p'), { className: 'hint', textContent: n })));
-  void import('./charts/render')
-    .then(({ chartSvg, svgDataUrl }) => {
-      // by now the figure is on the page and has a width
-      const width = Math.max(280, Math.min(900, figure.clientWidth || 480));
-      // panels (5c-5) keep their own height: the preview scrolls
-      const { svg } = chartSvg(m, { width, fontSize: 11, maxHeight: m.panels ? undefined : Math.round(m.height * 1.1) });
-      img.src = svgDataUrl(svg);
-    })
-    .catch((err: unknown) => {
-      log(`Chart preview failed: ${errorText(err)}`, 'error');
-      img.replaceWith(Object.assign(document.createElement('p'), { className: 'hint warn', textContent: "The chart preview couldn't be drawn (Details has the log)." }));
-    });
-  return figure;
-}
-
 /** The first `n` rows of a sheet read (its totals stay as Tableau reported them). */
 function firstRows(data: SheetData, n: number): SheetData {
   return data.rows.length <= n ? data : { ...data, rows: data.rows.slice(0, n), isComplete: false };
 }
 
+/** The sheet's rows as the panel shows them (the report's colour rules applied). */
 function previewTable(data: SheetData): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'table-wrap';
-  const table = document.createElement('table');
-  table.className = 'preview';
-  const thead = table.createTHead().insertRow();
-  for (const c of data.columns) {
-    const th = document.createElement('th');
-    th.textContent = c.label ?? cleanColumnName(c.name);
-    th.title = `Tableau field: ${c.name} (${c.dataType})`;
-    thead.appendChild(th);
-  }
-  const tbody = table.createTBody();
-  const negativeRed = !!template?.negativeRed;
-  for (const r of data.rows) {
-    const tr = tbody.insertRow();
-    const rs = rowStyle(data.columns, r); // 5b: same rules as the PDF/Excel
-    r.forEach((cell, i) => {
-      const td = tr.insertCell();
-      td.textContent = cell.text;
-      if (typeof cell.value === 'number') td.className = 'num';
-      const s = cellStyle(data.columns[i], cell, rs, negativeRed);
-      if (s?.color) td.style.color = s.color;
-      if (s?.fill) td.style.background = s.fill;
-      if (s?.bold) td.style.fontWeight = '600';
-    });
-  }
-  wrap.appendChild(table);
-  return wrap;
+  return tablePreview(data, !!template?.negativeRed);
 }
 
 function row(cells: string[], className = ''): HTMLTableRowElement {
@@ -734,14 +833,262 @@ function dashboardFrame(dashboard: Dashboard): FrameControl {
   };
 }
 
+/**
+ * Open a report in the panel: a new one (from Create report) is saved first, in the project
+ * folder through the helper; a saved one opens as it was. Its name, page and visuals are set here.
+ */
+async function openReport(setup: ReportSetup): Promise<void> {
+  if (!dashboard) return;
+  let report: ReportSetup = { ...setup, dashboard: dashboard.name };
+  if (!setup.id) {
+    try {
+      report = (await saveReport(report)).report;
+      log(`Report "${report.name}" saved (${report.id})`, 'ok');
+    } catch (err) {
+      // still build it; it just isn't kept
+      log(`Report "${report.name}" not saved: ${errorText(err)}`, 'warn');
+      toast('warn', 'Report not saved', err instanceof StoreOffline ? err.message : `It can still be exported. ${errorText(err)}`);
+    }
+  }
+  // the builder's pages: saved ones; a report from before the builder gets its visuals laid out;
+  // a new report starts with one empty page
+  const layout = cleanLayout(report.layout) ?? (setup.id ? autoLayout(report.sheets, report.dashboardPicture, defaultShow) : emptyLayout());
+  currentReport = { ...report, layout };
+  reportName = report.name;
+  const missing = contentsOf(layout).sheets.filter((n) => !dashboard!.worksheets.some((w) => w.name === n));
+  if (missing.length) toast('warn', 'Some visuals are no longer on this dashboard', missing.join(', '));
+  (document.getElementById('page-size') as HTMLSelectElement).value = report.pageSize;
+  (document.getElementById('orientation') as HTMLSelectElement).value = report.orientation;
+  followLayout(layout);
+  showBuilder(layout);
+  void refresh(`report "${report.name}" opened`);
+}
+
+/** The panel's ticks follow the builder's pages (the old panel and the exports read them). */
+function followLayout(layout: ReportLayout): void {
+  const { sheets, dashboardPicture: picture } = contentsOf(layout);
+  dashboardPicture = picture;
+  includeInReport.clear();
+  for (const w of dashboard?.worksheets ?? []) includeInReport.set(w.name, sheets.includes(w.name));
+  updateReportLine();
+}
+
+/** The report builder in place of the panel's lists. */
+function showBuilder(layout: ReportLayout): void {
+  const host = document.getElementById('builder')!;
+  document.querySelector<HTMLElement>('main.panel-body')!.hidden = true;
+  host.hidden = false;
+  builder = mountBuilder(host, {
+    dashboard: dashboard!.name,
+    sheets: () => dashboard?.worksheets.map((w) => w.name) ?? [],
+    titleOf: (sheet) => (template ? sheetTitle(template, sheet) : sheet),
+    reportName: () => reportName ?? dashboard?.name ?? '',
+    page: () => ({
+      pageSize: (document.getElementById('page-size') as HTMLSelectElement).value as PageSize,
+      orientation: (document.getElementById('orientation') as HTMLSelectElement).value as Orientation,
+    }),
+    setPage: (pageSize, orientation) => {
+      (document.getElementById('page-size') as HTMLSelectElement).value = pageSize;
+      (document.getElementById('orientation') as HTMLSelectElement).value = orientation;
+      updateReportLine();
+    },
+    thumbnail: async (key) => {
+      const shot = key === 'dashboard' ? await dashboardShot() : await captureSheet(key);
+      return shot ? `data:image/png;base64,${shot.base64}` : undefined;
+    },
+    defaultShow,
+    content: blockContent,
+    explain: explainBlock,
+    openSettings: () => void openConfigure(),
+    changed: (next) => {
+      if (!currentReport) return;
+      currentReport = { ...currentReport, layout: next };
+      followLayout(next);
+      // saved a moment after the last change
+      clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => {
+        const report = reportNow();
+        if (report?.id) void saveReport(report).catch((err: unknown) => log(`Report not saved: ${errorText(err)}`, 'warn'));
+      }, 800);
+    },
+  }, layout);
+}
+
+/** The export panel without a report (Home → "Open the export panel"). */
+function hideBuilder(): void {
+  builder = undefined;
+  const host = document.getElementById('builder')!;
+  host.hidden = true;
+  host.replaceChildren();
+  document.querySelector<HTMLElement>('main.panel-body')!.hidden = false;
+}
+
+/** How a sheet shows when first placed: as Configure set it up, else its Tableau visual. */
+function defaultShow(sheet: string): ShowAs {
+  const chart = sheetSetting(sheet)?.chart;
+  if (chart && chart.placement !== 'none') return chart.source === 'tableau' ? 'tableau' : 'chart';
+  return 'tableau';
+}
+
+const specOf = (sheet: Worksheet): Promise<SheetSpec | undefined> => {
+  if (!specs.has(sheet.name)) specs.set(sheet.name, readSheetSpec(sheet).catch(() => undefined));
+  return specs.get(sheet.name)!;
+};
+
+/**
+ * A sheet's settings for one way of showing it: its Configure settings (columns, labels, formats,
+ * rules, chart) with the chart switched off (table), PixelPrint's (chart) or the Tableau visual's.
+ * A sheet without a chart set up gets one suggested from its design.
+ */
+async function settingFor(sheet: Worksheet, show: ShowAs, raw: SheetData): Promise<SheetSetting> {
+  const base: SheetSetting = sheetSetting(sheet.name) ?? {
+    name: sheet.name,
+    include: true,
+    title: '',
+    columns: raw.columns.map((c) => defaultColumn({ name: c.name, id: c.id, dataType: c.dataType })),
+  };
+  if (show === 'table') return { ...base, chart: undefined };
+  const chart = base.chart ?? (await suggestedChart(sheet, raw));
+  return { ...base, chart: { ...chart, placement: 'only', source: show === 'tableau' ? 'tableau' : 'pixelprint' } };
+}
+
+/** A chart like the sheet's own (from its design), else dates or the first text column across, the first measure up. */
+async function suggestedChart(sheet: Worksheet, raw: SheetData): Promise<NonNullable<SheetSetting['chart']>> {
+  const spec = await specOf(sheet);
+  const fromSheet = spec ? suggestFromSpec(spec, raw.columns.map((c) => ({ name: c.name, id: c.id, dataType: c.dataType })), raw) : undefined;
+  if (fromSheet) return fromSheet.chart;
+  const dims = raw.columns.filter((c) => !isNumberType(c.dataType) && c.name !== 'Measure Names');
+  const x = dims.find((c) => isDateType(c.dataType)) ?? dims[0];
+  const measure = raw.columns.find((c) => c.dataType === 'float') ?? raw.columns.find((c) => isNumberType(c.dataType));
+  const onDates = !!x && isDateType(x.dataType);
+  return {
+    placement: 'only',
+    type: onDates ? 'line' : 'column',
+    x: x ? { name: x.name, id: x.id } : undefined,
+    series: measure ? [{ name: measure.name, id: measure.id, kind: onDates ? 'line' : 'column', axis: 'left', agg: defaultAgg(measure.name) }] : [],
+    grain: 'none',
+    height: 'M',
+    title: '',
+    legend: true,
+    labels: false,
+  };
+}
+
+/** What a builder block shows, from the rows last read (the dashboard: Tableau's picture of it). */
+async function blockContent(block: LayoutBlock): Promise<BlockContent> {
+  if (!dashboard) return { kind: 'error', text: 'Not connected to Tableau.' };
+  if (block.source.kind === 'dashboard') {
+    const shot = await dashboardShot();
+    return shot
+      ? { kind: 'image', url: `data:image/png;base64,${shot.base64}` }
+      : { kind: 'error', text: "Tableau's picture of the dashboard needs PixelPrint's helper running next to Tableau Desktop. The export leaves it out without it." };
+  }
+  if (block.source.kind === 'text') return { kind: 'error', text: '' }; // drawn by the builder itself
+  const name = block.source.sheet;
+  const sheet = dashboard.worksheets.find((w) => w.name === name);
+  if (!sheet) return { kind: 'error', text: `"${name}" is no longer on this dashboard.` };
+  const raw = rawPreviews.get(name) ?? (await readSheetPreview(sheet, CHART_PREVIEW_ROWS));
+  rawPreviews.set(name, raw);
+  const setting = await settingFor(sheet, block.show, raw);
+  if (block.show === 'table') return { kind: 'table', data: applyColumns(firstRows(raw, PREVIEW_ROWS), setting) };
+  const chart = await sheetChart(sheet, raw, setting);
+  if (!chart || (!chart.model && !chart.picture && !chart.table)) {
+    return { kind: 'error', text: `${chart?.problem ?? 'No chart could be made from this sheet'}. Try Table, or set the chart up under "Columns, rules and chart settings".` };
+  }
+  return { kind: 'chart', chart };
+}
+
+/** What the exports make of a block, for the builder's inspector. */
+async function explainBlock(block: LayoutBlock): Promise<string> {
+  if (block.source.kind === 'dashboard') return "Tableau's picture of the whole dashboard.";
+  if (block.source.kind === 'text') return 'Your own words, formatted.';
+  const name = block.source.sheet;
+  if (block.show === 'table') return "The sheet's rows as a table, with the column labels, formats and rules from its settings. Rows that don't fit the box continue on the next page (Excel gets every row).";
+  if (block.show === 'chart') {
+    const own = sheetSetting(name)?.chart;
+    return `PixelPrint's chart${own ? ', as set up in the sheet\'s settings' : ', suggested from the sheet'}: an editable chart in PowerPoint, Word and Excel.`;
+  }
+  const sheet = dashboard?.worksheets.find((w) => w.name === name);
+  const raw = rawPreviews.get(name);
+  if (!sheet || !raw) return "The sheet's own Tableau visual.";
+  const spec = await specOf(sheet);
+  return describeTableauVisual(spec, raw.columns.map((c) => ({ name: c.name, id: c.id, dataType: c.dataType })), raw);
+}
+
+/** The open report as the panel has it now (ticks and page may have changed since it opened). */
+function reportNow(format?: FileFormat): ReportSetup | undefined {
+  if (!currentReport || !dashboard) return undefined;
+  // with the builder, the report's visuals are its blocks: all of them, even one this dashboard no longer has
+  const placed = builder ? contentsOf(builder.layout()) : undefined;
+  return {
+    ...currentReport,
+    pageSize: (document.getElementById('page-size') as HTMLSelectElement).value as PageSize,
+    orientation: (document.getElementById('orientation') as HTMLSelectElement).value as Orientation,
+    sheets: placed?.sheets ?? dashboard.worksheets.filter((w) => includeInReport.get(w.name)).map((w) => w.name),
+    dashboardPicture: placed?.dashboardPicture ?? dashboardPicture,
+    formats: format ? [...new Set([...(currentReport.formats ?? []), format])] : currentReport.formats,
+    ...(builder ? { layout: builder.layout() } : {}),
+  };
+}
+
+/** After an export: the file goes into the saved report's folder, and the report keeps its latest settings. */
+async function keepWithReport(format: ReportFormat, file: { data: BlobPart; name: string } | undefined): Promise<void> {
+  const report = reportNow(format);
+  if (!report?.id || !file) return;
+  try {
+    const data = file.data instanceof Blob || file.data instanceof ArrayBuffer || file.data instanceof Uint8Array ? file.data : new Blob([file.data]);
+    await keepFile(report.id, file.name, data);
+    currentReport = (await saveReport(report)).report;
+    log(`"${file.name}" kept with the saved report "${report.name}"`, 'ok');
+  } catch (err) {
+    log(`"${file.name}" not kept with the saved report: ${errorText(err)}`, 'warn');
+  }
+}
+
+/** The dashboard as one full-page picture (Tableau's image through the helper), first in the report. */
+async function dashboardPage(): Promise<SheetData | undefined> {
+  if (!dashboard) return undefined;
+  const shot = await dashboardShot(true); // PixelPrint itself left out
+  if (!shot) {
+    log('Dashboard picture skipped: Tableau\'s image of the dashboard needs PixelPrint\'s helper with Tableau Desktop', 'warn');
+    toast('warn', 'Dashboard picture left out', "Tableau's image of the dashboard needs PixelPrint's helper running next to Tableau Desktop.");
+    return undefined;
+  }
+  const title = dashboard.name;
+  return {
+    sheet: title,
+    displayName: title,
+    columns: [],
+    rows: [],
+    totalRows: 0,
+    isComplete: true,
+    chart: {
+      placement: 'only',
+      picture: { title, svg: imageSvg(shot), width: shot.width, height: shot.height, png: shot, captured: true, notes: ["Tableau's image of the whole dashboard."] } as NonNullable<SheetChart['picture']>,
+    },
+  };
+}
+
 async function exportReport(format: ReportFormat): Promise<void> {
   if (!dashboard || busy) return;
   const label = FORMATS[format].label;
-  const sheets = orderedWorksheets().filter((s) => includeInReport.get(s.name));
-  if (sheets.length === 0) {
+  // the builder: its visuals in reading order (page by page, top to bottom, left to right), each
+  // shown as chosen; else the panel's ticked sheets. (Step 2: the exports follow the page layout.)
+  const placed = builder ? readingOrder(builder.layout()).map((p) => p.block) : undefined;
+  const sheets = placed
+    ? placed.flatMap((b) => (b.source.kind === 'sheet' ? dashboard!.worksheets.filter((w) => w.name === (b.source as { sheet: string }).sheet).slice(0, 1) : []))
+    : orderedWorksheets().filter((s) => includeInReport.get(s.name));
+  const sheetBlocks = placed?.filter((b) => b.source.kind === 'sheet' && dashboard!.worksheets.some((w) => w.name === (b.source as { sheet: string }).sheet));
+  const withPicture = (placed ? placed.some((b) => b.source.kind === 'dashboard') : dashboardPicture) && CHART_FORMATS.has(format);
+  if (sheets.length === 0 && !withPicture) {
     toast('warn', 'No sheets in the report', 'Tick at least one sheet under "Sheets in the report", then export again.');
     return;
   }
+  let produced: { data: BlobPart; name: string } | undefined;
+  const deliver = (data: BlobPart, name: string, mime?: string) => {
+    downloadViaBlobLink(data, name, mime);
+    produced = { data, name };
+  };
 
   setBusy(true);
   setStatus(`Exporting ${label}…`, 'busy');
@@ -764,19 +1111,68 @@ async function exportReport(format: ReportFormat): Promise<void> {
     }
     // Re-read filters/parameters at export time so the report states exactly what it contains.
     const [filters, params] = await Promise.all([readFilters(dashboard), readParameters(dashboard)]);
+    // the report builder: every format but CSV puts each visual where it is on its page
+    if (builder && format !== 'csv') {
+      const layout = builder.layout();
+      const plan = planPlaced(layout, pdfOptions(), await readPlaced(layout, progress));
+      const ctx = buildContext(filters, params.values, tableau.extensions.environment.tableauVersion);
+      const rows = plan.pages.reduce((n, p) => n + p.items.reduce((m, it) => m + (it.kind === 'table' && !it.continued ? (it.rowsTotal ?? 0) : 0), 0), 0);
+      progress.step(`Building the ${label} file (${plan.pages.length} page${plan.pages.length === 1 ? '' : 's'})…`);
+      await new Promise((r) => setTimeout(r, 0));
+      const fileName = `${safeFileName(reportName || ctx.title)} ${timestamp()}.${format}`;
+      let summary: string;
+      if (format === 'pdf') {
+        await drawPlacedCharts(plan); // here: the worker has no fonts to measure with
+        const { blob, pageCount } = await buildPdfOffThread(ctx, [], pdfOptions(), plan);
+        const problems = await checkPdf(blob, pageCount);
+        problems.forEach((p) => log(`PDF check: ${p.message}`, p.level));
+        if (problems.some((p) => p.level === 'error')) throw new Error('PDF failed its quality check, so it was not downloaded');
+        deliver(blob, fileName, 'application/pdf');
+        summary = `${pageCount} page${pageCount === 1 ? '' : 's'}, ${Math.round(blob.size / 1024)} KB`;
+      } else if (format === 'pptx') {
+        const { buildPptxPlaced, PPTX_MIME } = await import('./export/pptx');
+        const blob = await buildPptxPlaced(ctx, plan);
+        deliver(blob, fileName, PPTX_MIME);
+        summary = `${plan.pages.length + (ctx.coverPage ? 1 : 0)} slides, ${Math.round(blob.size / 1024)} KB`;
+      } else if (format === 'docx') {
+        const { buildDocxPlaced, DOCX_MIME } = await import('./export/docx');
+        const blob = await buildDocxPlaced(ctx, plan);
+        deliver(blob, fileName, DOCX_MIME);
+        summary = `${plan.pages.length} page${plan.pages.length === 1 ? '' : 's'} laid out, ${Math.round(blob.size / 1024)} KB`;
+      } else {
+        const { buildWorkbookPlaced, XLSX_MIME } = await import('./export/xlsx');
+        const buffer = await buildWorkbookPlaced(ctx, plan);
+        deliver(buffer, fileName, XLSX_MIME);
+        const tabs = layout.pages.length;
+        summary = `${tabs} page tab${tabs === 1 ? '' : 's'}, ${Math.round(buffer.byteLength / 1024)} KB`;
+      }
+      const ms = Math.round(performance.now() - started);
+      log(`${label} "${fileName}": ${summary}, laid out as in the builder, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
+      toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
+      addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary });
+      void keepWithReport(format, produced);
+      setStatus('Ready', 'ok');
+      return;
+    }
     const data: SheetData[] = [];
     for (const [i, sheet] of sheets.entries()) {
       const title = template ? sheetTitle(template, sheet.name) : sheet.name;
       progress.step(`Reading "${title}" (${i + 1} of ${sheets.length})…`);
-      const setting = sheetSetting(sheet.name);
       const raw = await readSheetAll(sheet);
+      const block = sheetBlocks?.[i];
+      const setting = block ? await settingFor(sheet, block.show, raw) : sheetSetting(sheet.name);
       const sheetData = applyColumns(raw, setting);
-      // 5c: the chart reads every column (one the table hides can still be its x axis): PDF (5c-1),
-      // PowerPoint (5c-2), Word (5c-3) and Excel (5c-4)
       if (CHART_FORMATS.has(format)) sheetData.chart = await sheetChart(sheet, raw, setting);
-      if (template) sheetData.displayName = title;
+      if (block?.title) sheetData.displayName = block.title;
+      else if (template) sheetData.displayName = title;
       if (format === 'xlsx') logColumnFormats(sheetData);
       data.push(sheetData);
+    }
+    if (withPicture) {
+      progress.step('Getting Tableau\'s picture of the dashboard…');
+      const page = await dashboardPage();
+      if (page) data.unshift(page);
+      if (!data.length) throw new Error("the report has only the dashboard picture, and Tableau's image of the dashboard isn't available");
     }
     const issues = checkBeforeRender(data, format);
     for (const issue of issues) log(`${label} check: ${issue.message}`, issue.level);
@@ -795,14 +1191,14 @@ async function exportReport(format: ReportFormat): Promise<void> {
       const { blob, zip } = await buildCsvExport(data);
       if (!zip) fileName = `${safeFileName(reportName || data[0].displayName || data[0].sheet)} ${timestamp()}.csv`;
       else fileName = fileName.replace(/\.csv$/, '.zip');
-      downloadViaBlobLink(blob, fileName, zip ? 'application/zip' : 'text/csv');
+      deliver(blob, fileName, zip ? 'application/zip' : 'text/csv');
       summary = zip
         ? `${data.length} CSV files in one ZIP, ${Math.round(blob.size / 1024)} KB`
         : `${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}, ${Math.round(blob.size / 1024)} KB`;
     } else if (format === 'xlsx') {
       const { buildWorkbook, XLSX_MIME } = await import('./export/xlsx');
       const buffer = await buildWorkbook(ctx, data);
-      downloadViaBlobLink(buffer, fileName, XLSX_MIME);
+      deliver(buffer, fileName, XLSX_MIME);
       // 5c-4: a chart above or below the table has a tab of its own
       const tabCount = data.length + data.filter((d) => d.chart?.model && d.chart.placement !== 'only').length;
       const charts = data.filter((d) => d.chart?.model).length;
@@ -811,12 +1207,12 @@ async function exportReport(format: ReportFormat): Promise<void> {
       // Phase 5e; the Word library loads only when first used
       const { buildDocx, DOCX_MIME } = await import('./export/docx');
       const blob = await buildDocx(ctx, data, pdfOptions());
-      downloadViaBlobLink(blob, fileName, DOCX_MIME);
+      deliver(blob, fileName, DOCX_MIME);
       summary = `${Math.round(blob.size / 1024)} KB${ctx.contents ? '. Word asks to update fields when it opens: choose Yes' : ''}`;
     } else if (format === 'pptx') {
       const { buildPptx, PPTX_MIME } = await import('./export/pptx');
       const blob = await buildPptx(ctx, data);
-      downloadViaBlobLink(blob, fileName, PPTX_MIME);
+      deliver(blob, fileName, PPTX_MIME);
       summary = `${Math.round(blob.size / 1024)} KB`;
     } else {
       // 5c: charts are drawn here (the worker has no fonts to measure with), at the page's width
@@ -826,7 +1222,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
       const problems = await checkPdf(blob, pageCount);
       problems.forEach((p) => log(`PDF check: ${p.message}`, p.level));
       if (problems.some((p) => p.level === 'error')) throw new Error('PDF failed its quality check, so it was not downloaded');
-      downloadViaBlobLink(blob, fileName, 'application/pdf');
+      deliver(blob, fileName, 'application/pdf');
       summary = `${pageCount} page${pageCount === 1 ? '' : 's'}, ${Math.round(blob.size / 1024)} KB`;
       log(`PDF built in the ${where === 'worker' ? 'background (Web Worker)' : 'page'}`);
     }
@@ -835,6 +1231,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
     log(`${label} "${fileName}": ${summary}, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
     toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
     addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary: summary.split('. ')[0] });
+    void keepWithReport(format, produced);
     const warn = issues.find((i) => i.level === 'warn');
     if (warn) toast('warn', 'Worth a look', warn.message);
     setStatus('Ready', 'ok');
@@ -847,6 +1244,38 @@ async function exportReport(format: ReportFormat): Promise<void> {
     progress.done();
     setBusy(false);
   }
+}
+
+/** Every builder block's data, read in full for the export: its columns applied and its chart as chosen. */
+async function readPlaced(layout: ReportLayout, progress: { step(text: string): void }): Promise<Map<string, PlacedSource>> {
+  const out = new Map<string, PlacedSource>();
+  const raws = new Map<string, SheetData>(); // a sheet placed twice is read once
+  const blocks = placedBlocks(layout);
+  for (const [i, block] of blocks.entries()) {
+    if (block.source.kind === 'dashboard') {
+      progress.step("Getting Tableau's picture of the dashboard…");
+      const page = await dashboardPage();
+      out.set(block.id, { title: block.title?.trim() || dashboard!.name, data: page, problem: page ? undefined : "Tableau's picture of the dashboard needs PixelPrint's helper running next to Tableau Desktop." });
+      continue;
+    }
+    if (block.source.kind === 'text') continue; // its words travel in the layout
+    const name = block.source.sheet;
+    const title = block.title?.trim() || (template ? sheetTitle(template, name) : name);
+    const sheet = dashboard?.worksheets.find((w) => w.name === name);
+    if (!sheet) {
+      out.set(block.id, { title, data: undefined, problem: `"${name}" is no longer on this dashboard.` });
+      continue;
+    }
+    progress.step(`Reading "${title}" (${i + 1} of ${blocks.length})…`);
+    const raw = raws.get(name) ?? (await readSheetAll(sheet));
+    raws.set(name, raw);
+    const setting = await settingFor(sheet, block.show, raw);
+    const data = applyColumns(raw, setting);
+    if (block.show !== 'table') data.chart = await sheetChart(sheet, raw, setting);
+    data.displayName = title;
+    out.set(block.id, { title, data });
+  }
+  return out;
 }
 
 /** A sheet's chart: set up in PixelPrint, or the Tableau visual from the sheet (read now). */
