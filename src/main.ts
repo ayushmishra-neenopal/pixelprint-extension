@@ -35,7 +35,7 @@ import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './ch
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
 import { captureSheet, forgetImages, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage } from './tableau/cleanDashboard';
-import { keepFile, NameTaken, saveReport, StoreOffline, type FileFormat, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
+import { keepFile, NameTaken, saveReport, storeKind, StoreOffline, type FileFormat, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
 import { friendlyError, startProgress, toast } from './ui/feedback';
@@ -881,6 +881,7 @@ async function openReport(setup: ReportSetup): Promise<void> {
     try {
       report = (await saveReport(report)).report;
       log(`Report "${report.name}" saved (${report.id})`, 'ok');
+      workbookSaveHint();
     } catch (err) {
       if (err instanceof NameTaken) throw err; // back to the name step, which says so
       // still build it; it just isn't kept
@@ -1066,24 +1067,34 @@ async function leaveReport(next: () => void): Promise<void> {
 async function saveNow(): Promise<boolean> {
   clearTimeout(saveTimer);
   const report = reportNow();
-  if (!report?.id) {
-    builder?.saveState('error', "PixelPrint's helper isn't running");
-    return false;
-  }
+  if (!report) return false;
+  // a report whose first save failed has no id yet: this save creates it
   dirty = false; // a change made while saving marks it again
   builder?.saveState('saving');
   try {
     const saved = (await saveReport(report)).report;
-    // the helper's dates and files; the pages and options as they are NOW (edits made while saving stay)
+    // the store's dates and files; the pages and options as they are NOW (edits made while saving stay)
     currentReport = { ...saved, layout: currentReport?.layout ?? report.layout, options: currentReport?.options ?? report.options };
     builder?.saveState(dirty ? 'dirty' : 'saved');
+    workbookSaveHint();
     return true;
   } catch (err) {
     dirty = true;
     log(`Report not saved: ${errorText(err)}`, 'warn');
-    builder?.saveState('error', err instanceof StoreOffline ? "PixelPrint's helper isn't running" : errorText(err));
+    builder?.saveState('error', err instanceof StoreOffline ? err.message : errorText(err));
     return false;
   }
+}
+
+/**
+ * Hosted, reports are kept in the workbook (store.ts): Tableau holds them until an author saves
+ * the workbook (Desktop: File › Save; Cloud: Save / Publish). Said once a session.
+ */
+let workbookHinted = false;
+function workbookSaveHint(): void {
+  if (workbookHinted || storeKind() !== 'workbook') return;
+  workbookHinted = true;
+  toast('info', 'Saved in this workbook', 'Reports are kept in the Tableau workbook: save the workbook in Tableau (File › Save, or Save / Publish on Tableau Cloud) to keep them for good. Exported files are kept in this browser.');
 }
 
 /** The export panel without a report (Home → "Open the export panel"). */

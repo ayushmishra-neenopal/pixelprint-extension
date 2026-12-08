@@ -1,6 +1,7 @@
-// Saved reports and schedules, kept in the project folder by PixelPrint's local helper
-// (helper/store.mjs): saved-reports/<id>/report.json + every file exported from the report, and
-// saved-reports/schedules.json. A web page can't write files, so the helper does it.
+// Saved reports and schedules. In development, kept in the project folder by PixelPrint's local
+// helper (helper/store.mjs): saved-reports/<id>/report.json + every file exported from the
+// report, and saved-reports/schedules.json (a web page can't write files, so the helper does it).
+// Hosted, kept in the Tableau workbook and this browser: see "Where reports live" below.
 
 import type { ReportFilter } from '../report/reportFilters';
 import type { NegativeStyle, SheetSetting } from '../report/template';
@@ -198,26 +199,200 @@ async function call<T>(path: string, init: { method?: string; json?: unknown; bo
   return body;
 }
 
-export const listReports = () => call<{ reports: SavedReport[]; folder: string }>('/api/reports');
-export const getReport = (id: string) => call<SavedReport>(`/api/reports/${encodeURIComponent(id)}`);
-export const saveReport = (r: ReportSetup) => call<{ report: SavedReport; folder: string }>('/api/reports', { json: r });
-export const deleteReport = (id: string) => call<{ ok: true }>(`/api/reports/${encodeURIComponent(id)}`, { method: 'DELETE' });
+// Where reports live. On the developer's machine (the page served from localhost by `npm run dev`)
+// the helper keeps them in the project folder. Hosted (GitHub Pages, AWS: Tableau Cloud, or Tableau
+// Desktop loading the hosted URL) there is no helper: report designs and schedules are kept IN
+// THE WORKBOOK (the extension's settings, saved with it: shared with everyone who opens it, kept
+// once an author saves or publishes the workbook), and the files exported from a report in this
+// browser (IndexedDB: per person and browser).
+const ON_HELPER = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+/** 'workbook' when reports are kept in the Tableau workbook (hosted), 'folder' on the helper. */
+export const storeKind = (): 'folder' | 'workbook' => (ON_HELPER ? 'folder' : 'workbook');
 
-/** Keep an exported file in the saved report's folder. */
+export async function listReports(): Promise<{ reports: SavedReport[]; folder: string }> {
+  if (ON_HELPER) return call('/api/reports');
+  return { reports: await withFiles(readList<SavedReport>(REPORTS_KEY)), folder: WORKBOOK };
+}
+export const getReport = async (id: string): Promise<SavedReport> => (ON_HELPER ? call(`/api/reports/${encodeURIComponent(id)}`) : workbookReport(id));
+export const saveReport = async (r: ReportSetup): Promise<{ report: SavedReport; folder: string }> => (ON_HELPER ? call('/api/reports', { json: r }) : saveInWorkbook(r));
+export async function deleteReport(id: string): Promise<{ ok: true }> {
+  if (ON_HELPER) return call(`/api/reports/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await writeList(REPORTS_KEY, readList<SavedReport>(REPORTS_KEY).filter((r) => r.id !== id));
+  await dropFiles(id).catch(() => undefined);
+  return { ok: true };
+}
+
+/** Keep an exported file in the saved report's folder (hosted: in this browser). */
 export function keepFile(id: string, name: string, data: Blob | ArrayBuffer | Uint8Array): Promise<{ name: string; path: string }> {
   const body = data instanceof Blob ? data : new Blob([data as BlobPart]);
+  if (!ON_HELPER) return putFile(id, name, body).then(() => ({ name, path: 'this browser' }));
   return call(`/api/reports/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`, { method: 'PUT', body, timeout: 120_000 });
 }
 
 /** A file kept with a saved report, to download again. */
 export async function fetchFile(id: string, name: string): Promise<Blob> {
+  if (!ON_HELPER) return getFile(id, name);
   const response = await call<Response>(`/api/reports/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`, { raw: true, timeout: 120_000 });
   return response.blob();
 }
 
-export const listSchedules = () => call<{ schedules: Schedule[] }>('/api/schedules');
-export const saveSchedule = (s: Schedule) => call<{ schedule: Schedule }>('/api/schedules', { json: s });
-export const deleteSchedule = (id: string) => call<{ ok: true }>(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const listSchedules = async (): Promise<{ schedules: Schedule[] }> => (ON_HELPER ? call('/api/schedules') : { schedules: readList<Schedule>(SCHEDULES_KEY) });
+export const saveSchedule = async (s: Schedule): Promise<{ schedule: Schedule }> => (ON_HELPER ? call('/api/schedules', { json: s }) : scheduleInWorkbook(s));
+export async function deleteSchedule(id: string): Promise<{ ok: true }> {
+  if (ON_HELPER) return call(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await writeList(SCHEDULES_KEY, readList<Schedule>(SCHEDULES_KEY).filter((s) => s.id !== id));
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- in the workbook (hosted)
+
+const REPORTS_KEY = 'pixelprint.reports';
+const SCHEDULES_KEY = 'pixelprint.schedules';
+const WORKBOOK = 'this workbook';
+/** Kept well under what a workbook's extension settings should hold (logos are the big part). */
+const MAX_SETTINGS_CHARS = 1_500_000;
+
+function settings() {
+  const s = typeof tableau !== 'undefined' ? tableau.extensions?.settings : undefined;
+  if (!s) throw new StoreOffline("PixelPrint isn't connected to Tableau here, so reports can't be saved or opened.");
+  return s;
+}
+
+function readList<T>(key: string): T[] {
+  const text = settings().get(key);
+  if (!text) return [];
+  try {
+    const list = JSON.parse(text) as unknown;
+    return Array.isArray(list) ? (list as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeList(key: string, list: unknown[]): Promise<void> {
+  const text = JSON.stringify(list);
+  const others = key === REPORTS_KEY ? (settings().get(SCHEDULES_KEY) ?? '') : (settings().get(REPORTS_KEY) ?? '');
+  if (text.length + others.length > MAX_SETTINGS_CHARS) {
+    throw new Error('Too much to keep in the workbook: delete reports you no longer need, or use a smaller logo.');
+  }
+  const s = settings();
+  s.set(key, text);
+  try {
+    await s.saveAsync();
+  } catch (err) {
+    throw new Error(`Tableau didn't keep it in the workbook (${err instanceof Error ? err.message : String(err)}). Saving reports needs the workbook open for editing.`);
+  }
+}
+
+const randomHex = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+/** An id from a report name, as the helper makes them: "Sales_pixel_perfect" → "sales-pixel-perfect-4f2a". */
+const newId = (name: string) =>
+  `${name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'report'}-${randomHex(2)}`;
+
+async function workbookReport(id: string): Promise<SavedReport> {
+  const r = readList<SavedReport>(REPORTS_KEY).find((x) => x.id === id);
+  if (!r) throw new Error('No such saved report.');
+  return (await withFiles([r]))[0];
+}
+
+async function saveInWorkbook(body: ReportSetup): Promise<{ report: SavedReport; folder: string }> {
+  const name = body.name.trim().slice(0, 120);
+  if (!name) throw new Error('A saved report needs a name.');
+  const all = readList<SavedReport>(REPORTS_KEY);
+  const id = body.id && /^[a-z0-9-]{1,80}$/.test(body.id) ? body.id : newId(name);
+  const clash = all.find((r) => r.id !== id && sameName(r.name) === sameName(name));
+  if (clash) throw new NameTaken(`A report called "${clash.name}" already exists. Choose another name.`);
+  const old = all.find((r) => r.id === id);
+  const now = new Date().toISOString();
+  const who = user() || 'unknown';
+  const { files: _files, ...rest } = body as ReportSetup & { files?: unknown };
+  const meta: SavedReport = {
+    ...rest,
+    id,
+    name,
+    formats: body.formats ?? old?.formats ?? [],
+    ...(body.layout ? { layout: body.layout } : old?.layout ? { layout: old.layout } : {}),
+    ...(body.options ? { options: body.options } : old?.options ? { options: old.options } : {}),
+    createdBy: old?.createdBy ?? who,
+    createdAt: old?.createdAt ?? now,
+    updatedBy: who,
+    updatedAt: now,
+    files: [],
+  };
+  const { files: _none, ...stored } = meta;
+  await writeList(REPORTS_KEY, [stored, ...all.filter((r) => r.id !== id)]);
+  return { report: (await withFiles([meta]))[0], folder: WORKBOOK };
+}
+
+async function scheduleInWorkbook(body: Schedule): Promise<{ schedule: Schedule }> {
+  if (!body.name?.trim()) throw new Error('A schedule needs a report.');
+  const all = readList<Schedule>(SCHEDULES_KEY);
+  const id = body.id && /^[a-z0-9-]{1,80}$/.test(body.id) ? body.id : `sched-${randomHex(4)}`;
+  const old = all.find((s) => s.id === id);
+  const now = new Date().toISOString();
+  const next: Schedule = { ...old, ...body, id, createdBy: old?.createdBy ?? (user() || 'unknown'), createdAt: old?.createdAt ?? now, updatedAt: now };
+  await writeList(SCHEDULES_KEY, [...all.filter((s) => s.id !== id), next]);
+  return { schedule: next };
+}
+
+// ---------------------------------------------------------------- exported files, in this browser
+
+const DB_NAME = 'pixelprint';
+const FILES = 'files';
+type StoredFile = { key: string; report: string; name: string; blob: Blob; size: number; savedAt: string };
+
+let dbOpen: Promise<IDBDatabase> | undefined;
+function filesDb(): Promise<IDBDatabase> {
+  dbOpen ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const store = req.result.createObjectStore(FILES, { keyPath: 'key' });
+      store.createIndex('report', 'report');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("This browser can't keep files."));
+  });
+  dbOpen.catch(() => (dbOpen = undefined));
+  return dbOpen;
+}
+
+function inStore<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return filesDb().then(
+    (db) =>
+      new Promise<T>((resolve, reject) => {
+        const tx = db.transaction(FILES, mode);
+        const req = work(tx.objectStore(FILES));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onerror = () => reject(tx.error ?? req.error ?? new Error('The browser refused.'));
+        tx.onabort = () => reject(tx.error ?? new Error('The browser refused (is it out of space?).'));
+      }),
+  );
+}
+
+const putFile = (report: string, name: string, blob: Blob) =>
+  inStore('readwrite', (s) => s.put({ key: `${report}/${name}`, report, name, blob, size: blob.size, savedAt: new Date().toISOString() } satisfies StoredFile));
+
+async function getFile(report: string, name: string): Promise<Blob> {
+  const f = (await inStore('readonly', (s) => s.get(`${report}/${name}`))) as StoredFile | undefined;
+  if (!f) throw new Error('That file was kept in another browser (exported files stay in the browser they were made in).');
+  return f.blob;
+}
+
+async function filesOf(report: string): Promise<SavedFile[]> {
+  const all = (await inStore('readonly', (s) => s.index('report').getAll(report))) as StoredFile[];
+  return all.map((f) => ({ name: f.name, size: f.size, savedAt: f.savedAt })).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+}
+
+async function dropFiles(report: string): Promise<void> {
+  const keys = (await inStore('readonly', (s) => s.index('report').getAllKeys(report))) as IDBValidKey[];
+  for (const k of keys) await inStore('readwrite', (s) => s.delete(k));
+}
+
+/** The reports with the files this browser keeps for them (none when it can't keep files). */
+async function withFiles(reports: SavedReport[]): Promise<SavedReport[]> {
+  const sorted = [...reports].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  return Promise.all(sorted.map(async (r) => ({ ...r, files: await filesOf(r.id).catch(() => []) })));
+}
 
 /** The next `count` run times of a schedule (UI only: nothing runs them yet). */
 export function upcomingRuns(s: Pick<Schedule, 'frequency' | 'day' | 'time' | 'startDate' | 'endDate'>, count = 4, from = new Date()): Date[] {

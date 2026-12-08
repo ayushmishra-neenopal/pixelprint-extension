@@ -1,5 +1,5 @@
 // The PixelPrint window's screens after Home: Saved reports and Schedules. Reports and schedules live in the project folder through the local
-// helper (./store.ts); scheduling is UI only: schedules are saved, nothing is sent yet.
+// helper in development, in the Tableau workbook when hosted (./store.ts); scheduling is UI only: schedules are saved, nothing is sent yet.
 
 import './screens.css';
 import { esc, svg, type IconName } from './kit';
@@ -13,6 +13,7 @@ import {
   PAGE_SIZES,
   saveSchedule,
   StoreOffline,
+  storeKind,
   upcomingRuns,
   type FileFormat,
   type Frequency,
@@ -179,7 +180,10 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
     .then(({ reports: all, folder }) => {
       reports = all;
       search.hidden = all.length < 4;
-      host.querySelector('[data-folder]')!.innerHTML = `Kept in the project folder: <code title="${esc(folder)}">${esc(folder)}</code>`;
+      host.querySelector('[data-folder]')!.innerHTML =
+        storeKind() === 'workbook'
+          ? 'Kept in this Tableau workbook (save the workbook to keep them). Exported files are kept in this browser.'
+          : `Kept in the project folder: <code title="${esc(folder)}">${esc(folder)}</code>`;
       draw();
       host.querySelector('.pe-saved.just')?.scrollIntoView({ block: 'center' });
     })
@@ -242,7 +246,7 @@ export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {
     ctx.host.innerHTML = `${ctx.bar('Schedules')}<main class="pe-page">${inner}</main>`;
     ctx.wireBar();
   };
-  const banner = `<div class="pe-banner">${svg('info')}<span>Delivery isn't connected yet: schedules are saved in the project folder, but no e-mails are sent.</span></div>`;
+  const banner = `<div class="pe-banner">${svg('info')}<span>Delivery isn't connected yet: schedules are saved ${storeKind() === 'workbook' ? 'in this workbook' : 'in the project folder'}, but no e-mails are sent.</span></div>`;
 
   const showList = () => {
     shell(`
