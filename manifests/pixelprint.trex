@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Hosted manifest, written by scripts/point-to-host.mjs: loads PixelPrint from
-     https://rahul-neenopal.github.io/pixelprint/index.html
+     https://ayushmishra-neenopal.github.io/pixelprint-extension/index.html
      The site's Tableau admin must safe-list this address (Settings → Extensions). -->
 <manifest manifest-version="0.1" xmlns="http://www.tableau.com/xml/extension_manifest">
   <dashboard-extension id="com.neenopal.pixelprint" extension-version="0.0.1">
@@ -10,7 +10,7 @@
     <author name="Neenopal" email="rahul.maurya@neenopal.com" organization="Neenopal" website="https://neenopal.com"/>
     <min-api-version>1.11</min-api-version>
     <source-location>
-      <url>https://rahul-neenopal.github.io/pixelprint/index.html</url>
+      <url>https://ayushmishra-neenopal.github.io/pixelprint-extension/index.html</url>
     </source-location>
     <!-- 70x70 PNG, regenerate with: node scripts/make-icon.mjs -->
     <icon>iVBORw0KGgoAAAANSUhEUgAAAEYAAABGCAYAAABxLuKEAAAAnElEQVR4nO3VQQ2AQBAEwXOCI/ygBhe4QBMI4MMD2GFTl/T/UplkxzQvh66N6g+kBgYMGDBgwOQEBgwYML+CqXpgwIABAwYMGDBvwKzb/mhtYL54YMCAAQMGzD0Y59piwIABAwZMPIxzbTFgwIABAyYexrm2GDBgwIABEw/jXFsMGDBgwIABAwZMP5gugQEDBgwYMDmBAQMGDJiCTj9uNGbTUhuaAAAAAElFTkSuQmCC</icon>
