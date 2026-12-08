@@ -443,7 +443,10 @@ body.panel .bd-measure-more select { width: auto; flex: 1; }
    Modern look: a lighter canvas, flat side panels, soft filled fields,
    switches, and one floating toolbar. Layout and behaviour unchanged.
    ===================================================================== */
-.bd {
+/* the colours also for the dialogs, which sit on <body>, outside .bd (else the Save button's
+   blue is undefined: white text on nothing) */
+.bd,
+.bd-modal {
   --m-bg: #f3f5f9;
   --m-panel: #ffffff;
   --m-line: #e7ebf1;
@@ -455,6 +458,8 @@ body.panel .bd-measure-more select { width: auto; flex: 1; }
   --m-accent-soft: #edf3fe;
   --m-radius: 10px;
   font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+.bd {
   background: var(--m-bg);
   color: var(--m-text);
   -webkit-font-smoothing: antialiased;
