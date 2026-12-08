@@ -211,13 +211,13 @@ export const storeKind = (): 'folder' | 'workbook' => (ON_HELPER ? 'folder' : 'w
 
 export async function listReports(): Promise<{ reports: SavedReport[]; folder: string }> {
   if (ON_HELPER) return call('/api/reports');
-  return { reports: await withFiles(readList<SavedReport>(REPORTS_KEY)), folder: WORKBOOK };
+  return { reports: await withFiles(await readList<SavedReport>(REPORTS_KEY)), folder: WORKBOOK };
 }
 export const getReport = async (id: string): Promise<SavedReport> => (ON_HELPER ? call(`/api/reports/${encodeURIComponent(id)}`) : workbookReport(id));
 export const saveReport = async (r: ReportSetup): Promise<{ report: SavedReport; folder: string }> => (ON_HELPER ? call('/api/reports', { json: r }) : saveInWorkbook(r));
 export async function deleteReport(id: string): Promise<{ ok: true }> {
   if (ON_HELPER) return call(`/api/reports/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  await writeList(REPORTS_KEY, readList<SavedReport>(REPORTS_KEY).filter((r) => r.id !== id));
+  await writeList(REPORTS_KEY, (await readList<SavedReport>(REPORTS_KEY)).filter((r) => r.id !== id), id);
   await dropFiles(id).catch(() => undefined);
   return { ok: true };
 }
@@ -236,11 +236,11 @@ export async function fetchFile(id: string, name: string): Promise<Blob> {
   return response.blob();
 }
 
-export const listSchedules = async (): Promise<{ schedules: Schedule[] }> => (ON_HELPER ? call('/api/schedules') : { schedules: readList<Schedule>(SCHEDULES_KEY) });
+export const listSchedules = async (): Promise<{ schedules: Schedule[] }> => (ON_HELPER ? call('/api/schedules') : { schedules: await readList<Schedule>(SCHEDULES_KEY) });
 export const saveSchedule = async (s: Schedule): Promise<{ schedule: Schedule }> => (ON_HELPER ? call('/api/schedules', { json: s }) : scheduleInWorkbook(s));
 export async function deleteSchedule(id: string): Promise<{ ok: true }> {
   if (ON_HELPER) return call(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  await writeList(SCHEDULES_KEY, readList<Schedule>(SCHEDULES_KEY).filter((s) => s.id !== id));
+  await writeList(SCHEDULES_KEY, (await readList<Schedule>(SCHEDULES_KEY)).filter((s) => s.id !== id), id);
   return { ok: true };
 }
 
@@ -258,7 +258,16 @@ function settings() {
   return s;
 }
 
-function readList<T>(key: string): T[] {
+/**
+ * Tableau keeps the settings only once the workbook itself is saved (an author: File › Save, or
+ * Save / Publish on Tableau Cloud). Reload the page before that, or work on a dashboard you can
+ * only view, and they're gone: the reports vanished from Saved reports after a refresh. So every
+ * list is also kept in this browser, and a list is the two merged (the newer copy of a report
+ * wins; one deleted in this browser stays deleted). The browser's copy is per dashboard.
+ */
+type Dated = { id?: string; updatedAt?: string };
+
+function workbookList<T>(key: string): T[] {
   const text = settings().get(key);
   if (!text) return [];
   try {
@@ -269,10 +278,43 @@ function readList<T>(key: string): T[] {
   }
 }
 
-async function writeList(key: string, list: unknown[]): Promise<void> {
+/** The dashboard the browser's copy belongs to (one PixelPrint origin serves every workbook). */
+function scope(key: string): string {
+  let board = '';
+  try {
+    board = tableau.extensions.dashboardContent?.dashboard?.name ?? '';
+  } catch {
+    // a dialog without the dashboard: one list for all
+  }
+  return `${key}|${board}`;
+}
+
+async function readList<T extends Dated>(key: string): Promise<T[]> {
+  const inWorkbook = workbookList<T>(key);
+  const kept = await browserList<T>(scope(key)).catch(() => undefined);
+  if (!kept) return inWorkbook;
+  const deleted = new Set(kept.deleted);
+  const byId = new Map<string, T>();
+  for (const item of [...inWorkbook, ...kept.list]) {
+    if (!item.id || deleted.has(item.id)) continue;
+    const had = byId.get(item.id);
+    if (!had || (item.updatedAt ?? '') > (had.updatedAt ?? '')) byId.set(item.id, item);
+  }
+  return [...byId.values()];
+}
+
+/** Every write: this browser first (always kept), then the workbook (kept once the workbook is saved). */
+async function writeList(key: string, list: unknown[], deletedId?: string): Promise<void> {
+  const kept = await browserList(scope(key)).catch(() => undefined);
+  const deleted = [...new Set([...(kept?.deleted ?? []), ...(deletedId ? [deletedId] : [])])].slice(-500);
+  const inBrowser = await putBrowserList(scope(key), list, deleted).then(
+    () => true,
+    () => false,
+  );
   const text = JSON.stringify(list);
   const others = key === REPORTS_KEY ? (settings().get(SCHEDULES_KEY) ?? '') : (settings().get(REPORTS_KEY) ?? '');
   if (text.length + others.length > MAX_SETTINGS_CHARS) {
+    if (inBrowser) return void console.warn('[PixelPrint] too much for the workbook: kept in this browser only');
     throw new Error('Too much to keep in the workbook: delete reports you no longer need, or use a smaller logo.');
   }
   const s = settings();
@@ -280,6 +322,7 @@ async function writeList(key: string, list: unknown[]): Promise<void> {
   try {
     await s.saveAsync();
   } catch (err) {
+    if (inBrowser) return void console.warn(`[PixelPrint] the workbook didn't take it (kept in this browser): ${err instanceof Error ? err.message : String(err)}`);
     throw new Error(`Tableau didn't keep it in the workbook (${err instanceof Error ? err.message : String(err)}). Saving reports needs the workbook open for editing.`);
   }
 }
@@ -290,7 +333,7 @@ const newId = (name: string) =>
   `${name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'report'}-${randomHex(2)}`;
 
 async function workbookReport(id: string): Promise<SavedReport> {
-  const r = readList<SavedReport>(REPORTS_KEY).find((x) => x.id === id);
+  const r = (await readList<SavedReport>(REPORTS_KEY)).find((x) => x.id === id);
   if (!r) throw new Error('No such saved report.');
   return (await withFiles([r]))[0];
 }
@@ -298,7 +341,7 @@ async function workbookReport(id: string): Promise<SavedReport> {
 async function saveInWorkbook(body: ReportSetup): Promise<{ report: SavedReport; folder: string }> {
   const name = body.name.trim().slice(0, 120);
   if (!name) throw new Error('A saved report needs a name.');
-  const all = readList<SavedReport>(REPORTS_KEY);
+  const all = await readList<SavedReport>(REPORTS_KEY);
   const id = body.id && /^[a-z0-9-]{1,80}$/.test(body.id) ? body.id : newId(name);
   const clash = all.find((r) => r.id !== id && sameName(r.name) === sameName(name));
   if (clash) throw new NameTaken(`A report called "${clash.name}" already exists. Choose another name.`);
@@ -326,7 +369,7 @@ async function saveInWorkbook(body: ReportSetup): Promise<{ report: SavedReport;
 
 async function scheduleInWorkbook(body: Schedule): Promise<{ schedule: Schedule }> {
   if (!body.name?.trim()) throw new Error('A schedule needs a report.');
-  const all = readList<Schedule>(SCHEDULES_KEY);
+  const all = await readList<Schedule>(SCHEDULES_KEY);
   const id = body.id && /^[a-z0-9-]{1,80}$/.test(body.id) ? body.id : `sched-${randomHex(4)}`;
   const old = all.find((s) => s.id === id);
   const now = new Date().toISOString();
@@ -339,15 +382,18 @@ async function scheduleInWorkbook(body: Schedule): Promise<{ schedule: Schedule 
 
 const DB_NAME = 'pixelprint';
 const FILES = 'files';
+const LISTS = 'lists'; // the browser's copy of the reports and schedules lists
 type StoredFile = { key: string; report: string; name: string; blob: Blob; size: number; savedAt: string };
+type StoredList = { key: string; list: unknown[]; deleted: string[] };
 
 let dbOpen: Promise<IDBDatabase> | undefined;
 function filesDb(): Promise<IDBDatabase> {
   dbOpen ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
-      const store = req.result.createObjectStore(FILES, { keyPath: 'key' });
-      store.createIndex('report', 'report');
+      const db = req.result;
+      if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES, { keyPath: 'key' }).createIndex('report', 'report');
+      if (!db.objectStoreNames.contains(LISTS)) db.createObjectStore(LISTS, { keyPath: 'key' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error("This browser can't keep files."));
@@ -356,12 +402,19 @@ function filesDb(): Promise<IDBDatabase> {
   return dbOpen;
 }
 
-function inStore<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+async function browserList<T>(key: string): Promise<{ list: T[]; deleted: string[] }> {
+  const rec = (await inStore('readonly', (s) => s.get(key), LISTS)) as StoredList | undefined;
+  return { list: (rec?.list ?? []) as T[], deleted: rec?.deleted ?? [] };
+}
+
+const putBrowserList = (key: string, list: unknown[], deleted: string[]) => inStore('readwrite', (s) => s.put({ key, list, deleted } satisfies StoredList), LISTS);
+
+function inStore<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T>, storeName = FILES): Promise<T> {
   return filesDb().then(
     (db) =>
       new Promise<T>((resolve, reject) => {
-        const tx = db.transaction(FILES, mode);
-        const req = work(tx.objectStore(FILES));
+        const tx = db.transaction(storeName, mode);
+        const req = work(tx.objectStore(storeName));
         tx.oncomplete = () => resolve(req.result);
         tx.onerror = () => reject(tx.error ?? req.error ?? new Error('The browser refused.'));
         tx.onabort = () => reject(tx.error ?? new Error('The browser refused (is it out of space?).'));

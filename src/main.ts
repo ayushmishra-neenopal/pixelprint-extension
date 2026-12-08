@@ -1099,7 +1099,20 @@ let workbookHinted = false;
 function workbookSaveHint(): void {
   if (workbookHinted || storeKind() !== 'workbook') return;
   workbookHinted = true;
-  toast('info', 'Saved in this workbook', 'Reports are kept in the Tableau workbook: save the workbook in Tableau (File › Save, or Save / Publish on Tableau Cloud) to keep them for good. Exported files are kept in this browser.');
+  const viewing = (() => {
+    try {
+      return String(tableau.extensions.environment.mode).toLowerCase() === 'viewing';
+    } catch {
+      return false;
+    }
+  })();
+  toast(
+    'info',
+    'Report saved',
+    viewing
+      ? 'Kept in this browser. To share it with everyone who opens the workbook, open the workbook for editing and save it there.'
+      : 'Kept in this browser, and in the workbook once you save the workbook in Tableau (File › Save, or Save / Publish on Tableau Cloud): then everyone who opens it sees the report.',
+  );
 }
 
 /** The export panel without a report (Home → "Open the export panel"). */

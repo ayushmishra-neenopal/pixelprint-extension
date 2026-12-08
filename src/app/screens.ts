@@ -182,7 +182,7 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
       search.hidden = all.length < 4;
       host.querySelector('[data-folder]')!.innerHTML =
         storeKind() === 'workbook'
-          ? 'Kept in this Tableau workbook (save the workbook to keep them). Exported files are kept in this browser.'
+          ? 'Kept in this browser, and shared through the Tableau workbook once the workbook is saved. Exported files are kept in this browser.'
           : `Kept in the project folder: <code title="${esc(folder)}">${esc(folder)}</code>`;
       draw();
       host.querySelector('.pe-saved.just')?.scrollIntoView({ block: 'center' });
