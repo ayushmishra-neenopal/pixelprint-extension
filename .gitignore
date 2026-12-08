@@ -10,3 +10,7 @@ saved-reports/
 
 # local test workbooks and exported reports (client data: never commit)
 Testing Files/
+
+# QA runs: builds and their output (screenshots, exported files, reports)
+.qa-build/
+qa-output/
