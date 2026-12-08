@@ -7,3 +7,6 @@ cloud-test-output/
 
 # reports and schedules saved by PixelPrint (helper/store.mjs)
 saved-reports/
+
+# local test workbooks and exported reports (client data: never commit)
+Testing Files/
