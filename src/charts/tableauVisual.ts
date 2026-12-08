@@ -9,6 +9,9 @@ import { buildCrossTable } from './crossTable';
 import { buildTreemap } from './treemap';
 import { buildPie, buildScatter } from './shapes';
 import { captureSheet, imageSvg } from '../tableau/viewImage';
+import { buildKpi, kpiSvg } from './kpi';
+import { buildMap } from './map';
+import { unpivotMeasureNames } from './measureNames';
 
 // "Tableau visual from the sheet": instead of a chart set up in PixelPrint, the export uses the
 // sheet's own visual. Tableau's Extensions API can't hand over a sheet's rendered picture, but
@@ -24,6 +27,8 @@ import { captureSheet, imageSvg } from '../tableau/viewImage';
 
 /** Picture size by the chart's height setting, px (≈ the PDF's proportions at 10 in wide). */
 const PICTURE_SIZE = { S: { width: 960, height: 320 }, M: { width: 960, height: 420 }, L: { width: 960, height: 560 } } as const;
+/** A map's picture: less wide than a chart's, so a map isn't mostly sea. */
+const MAP_SIZE = { S: { width: 760, height: 380 }, M: { width: 800, height: 480 }, L: { width: 840, height: 600 } } as const;
 
 /** Whether a sheet's chart is "Tableau visual from the sheet". */
 export const fromTableauVisual = (setting: SheetSetting | undefined): boolean => setting?.chart?.source === 'tableau' && setting.chart.placement !== 'none';
@@ -35,16 +40,32 @@ export async function buildTableauVisual(w: Worksheet, raw: SheetData, setting: 
   const placement = chart.placement;
   const spec = await readSheetSpec(w);
   if (!spec) return { placement, problem: "Tableau didn't say how this sheet is built (it needs Tableau 2023.3 or later)" };
+  const title = chart.title?.trim() || setting.title?.trim() || raw.sheet;
 
-  // 1. bars, lines, areas: the same chart, editable in Office
-  const found = suggestFromSpec(spec, raw.columns, raw, { strict: true });
+  // 0. a KPI card (one value on Text, nothing on Rows or Columns): a KPI tile
+  const kpi = buildKpi(spec, raw);
+  if (kpi) return { placement, picture: { title, ...kpiSvg(kpi), notes: [] } };
+
+  // 1. bars, lines, areas: the same chart, editable in Office (a Measure Names / Measure Values
+  //    sheet: its measures as rows first, one bar each)
+  const long = unpivotMeasureNames(spec, raw);
+  const found = suggestFromSpec(long?.spec ?? spec, (long?.raw ?? raw).columns, long?.raw ?? raw, { strict: true });
   if (found) {
-    const built = buildChartModel(raw, { ...found.chart, placement, height: chart.height, title: chart.title, legend: chart.legend, labels: chart.labels }, opts);
+    const built = buildChartModel(long?.raw ?? raw, { ...found.chart, placement, height: chart.height, title: chart.title, legend: chart.legend, labels: chart.labels }, opts);
     if ('model' in built) return { placement, model: built.model, fromTableau: true };
   }
 
+  // 1b. a map: Tableau's own image of it (the helper, Tableau Desktop), else PixelPrint's map.
+  //     Not Tableau's redraw: it has no map, only the coordinates as a scatter plot
+  const map = buildMap(spec, raw);
+  if (map) {
+    const shot = await captureSheet(raw.sheet);
+    if (shot) return { placement, picture: { title, svg: imageSvg(shot), width: shot.width, height: shot.height, png: shot, captured: true, notes: ["Tableau's image of the sheet. A picture: Office can't edit maps."] } };
+    const { mapSvg } = await import('./mapSvg');
+    return { placement, picture: { title, ...mapSvg(map, MAP_SIZE[chart.height]), notes: map.notes } };
+  }
+
   // 2. a text table or highlight table: an editable table
-  const title = chart.title?.trim() || setting.title?.trim() || raw.sheet;
   const table = buildCrossTable(spec, raw, title);
   if (table) return { placement, table };
 
@@ -213,8 +234,11 @@ function markType(type: string): string {
 /** What the export will do with a sheet's visual, for the Configure dialog. */
 export function describeTableauVisual(spec: SheetSpec | undefined, columns: Array<{ name: string; id?: string; dataType?: string }>, sample?: SheetData): string {
   if (!spec) return "Tableau didn't say how this sheet is built, so it can't be used (Tableau 2023.3 or later is needed).";
-  const found = suggestFromSpec(spec, columns, sample, { strict: true });
+  if (sample && buildKpi(spec, sample)) return 'A KPI tile: the value large, the other fields on Text under it, as Tableau formats them. A picture in every format.';
+  const long = sample ? unpivotMeasureNames(spec, sample) : undefined;
+  const found = long ? suggestFromSpec(long.spec, long.raw.columns, long.raw, { strict: true }) : suggestFromSpec(spec, columns, sample, { strict: true });
   if (found) return `Editable chart in PowerPoint, Word and Excel, rebuilt from the sheet: ${found.why.join('; ')}.`;
+  if (sample && buildMap(spec, sample)) return "A map: Tableau's image of it with PixelPrint's helper (Tableau Desktop), else drawn by PixelPrint from the sheet's locations over a plain map. A picture in every format.";
   if (sample) {
     const t = buildCrossTable(spec, sample, '');
     const pie = buildPie(spec, sample);

@@ -46,7 +46,25 @@ export interface SheetData {
 // doesn't shrink the report.
 const SUMMARY_OPTIONS: GetSummaryDataOptions = { ignoreSelection: true };
 
-export async function readSheetPreview(worksheet: Worksheet, maxRows: number): Promise<SheetData> {
+/**
+ * Tableau mixes up summary-data readers that are open at the same time: with several sheets read
+ * side by side (the panel's refresh, every builder block at once), a sheet came back with ANOTHER
+ * sheet's columns and rows (Tableau Desktop 2025, the EPG test workbook: "KPI Gross Revenue" read
+ * as Revenue Quality's four measures). The exports read one sheet after another and were right.
+ * So every read of a sheet's data goes through here: one at a time, in the order asked.
+ */
+let readQueue: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const run = readQueue.then(task, task);
+  readQueue = run.catch(() => undefined);
+  return run;
+}
+
+export function readSheetPreview(worksheet: Worksheet, maxRows: number): Promise<SheetData> {
+  return oneAtATime(() => readPreviewNow(worksheet, maxRows));
+}
+
+async function readPreviewNow(worksheet: Worksheet, maxRows: number): Promise<SheetData> {
   const reader = await worksheet.getSummaryDataReaderAsync(maxRows, SUMMARY_OPTIONS);
   try {
     if (reader.totalRowCount === 0) {
@@ -59,17 +77,19 @@ export async function readSheetPreview(worksheet: Worksheet, maxRows: number): P
   }
 }
 
-export async function readSheetAll(worksheet: Worksheet): Promise<SheetData> {
-  const reader = await worksheet.getSummaryDataReaderAsync(undefined, SUMMARY_OPTIONS);
-  try {
-    if (reader.totalRowCount === 0) {
-      return toSheetData(worksheet.name, await emptyColumns(worksheet), [], 0);
+export function readSheetAll(worksheet: Worksheet): Promise<SheetData> {
+  return oneAtATime(async () => {
+    const reader = await worksheet.getSummaryDataReaderAsync(undefined, SUMMARY_OPTIONS);
+    try {
+      if (reader.totalRowCount === 0) {
+        return toSheetData(worksheet.name, await emptyColumns(worksheet), [], 0);
+      }
+      const table: DataTable = await reader.getAllPagesAsync(); // official cap: 4M rows
+      return toSheetData(worksheet.name, table.columns, table.data, reader.totalRowCount);
+    } finally {
+      await reader.releaseAsync();
     }
-    const table: DataTable = await reader.getAllPagesAsync(); // official cap: 4M rows
-    return toSheetData(worksheet.name, table.columns, table.data, reader.totalRowCount);
-  } finally {
-    await reader.releaseAsync();
-  }
+  });
 }
 
 /**
@@ -77,7 +97,7 @@ export async function readSheetAll(worksheet: Worksheet): Promise<SheetData> {
  * crosstab the measure names are data values, so a sample of rows is read and pivoted.
  */
 export async function readSheetColumns(worksheet: Worksheet): Promise<Array<{ name: string; id: string; dataType: string }>> {
-  const info = await emptyColumns(worksheet);
+  const info = await oneAtATime(() => emptyColumns(worksheet));
   const plain = info.map((c) => ({ name: c.fieldName, id: c.fieldId, dataType: String(c.dataType) }));
   if (!isLongMeasures(plain)) return plain;
   try {
