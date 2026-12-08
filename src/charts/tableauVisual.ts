@@ -46,7 +46,8 @@ export async function buildTableauVisual(w: Worksheet, raw: SheetData, setting: 
   const kpi = buildKpi(spec, raw);
   if (kpi) {
     const format = setting.columns.find((c) => c.name === kpi.field);
-    return { placement, picture: { title, ...kpiSvg({ ...kpi, value: kpiValueText(kpi, format) }), notes: [] } };
+    const valueColor = chart.kpiColor === 'brand' ? opts.brandColor : chart.kpiColor;
+    return { placement, picture: { title, ...kpiSvg({ ...kpi, value: kpiValueText(kpi, format) }, { change: chart.kpiChange, valueColor }), notes: [] } };
   }
 
   // 1. bars, lines, areas: the same chart, editable in Office (a Measure Names / Measure Values

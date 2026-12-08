@@ -59,26 +59,71 @@ export function buildKpi(spec: SheetSpec, raw: SheetData): KpiData | undefined {
 const FONT = 'Roboto, Helvetica, Arial, sans-serif';
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** A change's colour: green going up (▲, +), red going down (▼, −), else muted. */
-function toneOf(line: string): string {
-  const t = line.trim();
-  if (/^[▲△↑+]/.test(t)) return '#1E7B4F';
-  if (/^[▼▽↓\-−]/.test(t)) return '#C0392B';
-  return '#52606D';
+const GOOD = '#2E8B57';
+const BAD = '#C0392B';
+const NEUTRAL = '#5B6573';
+const INK = '#1F3A5F';
+
+export interface KpiLook {
+  /** the change arrow's colour: up is good (default), up is bad (costs), or neutral grey */
+  change?: 'up-good' | 'up-bad' | 'neutral';
+  /** the value's colour (#RRGGBB); default navy */
+  valueColor?: string;
 }
 
-/** The KPI tile as SVG (a picture: the PDF, the previews and Office). */
-export function kpiSvg(kpi: KpiData, size = { width: 480, height: 170 }): { svg: string; width: number; height: number } {
+/** A change line: its direction (▲ ▼, + −) and the text after an arrow. */
+function changeOf(line: string): { dir: 'up' | 'down' | undefined; arrow: boolean; text: string } {
+  const t = line.trim();
+  const arrow = /^([▲△↑▴⬆]|[▼▽↓▾⬇])\s*(.*)$/u.exec(t);
+  if (arrow) return { dir: /[▲△↑▴⬆]/u.test(arrow[1]) ? 'up' : 'down', arrow: true, text: arrow[2] };
+  if (/^\+/.test(t)) return { dir: 'up', arrow: false, text: t };
+  if (/^[-−]\s*\d/.test(t)) return { dir: 'down', arrow: false, text: t };
+  return { dir: undefined, arrow: false, text: t };
+}
+
+function toneOf(dir: 'up' | 'down' | undefined, change: KpiLook['change']): string {
+  if (!dir || change === 'neutral') return NEUTRAL;
+  const good = change === 'up-bad' ? dir === 'down' : dir === 'up';
+  return good ? GOOD : BAD;
+}
+
+/**
+ * The KPI tile as SVG (a picture: the PDF, the previews and Office). The arrow is DRAWN, not a ▲
+ * character: the PDF's font (Roboto) has no triangles, they came out as empty boxes.
+ */
+export function kpiSvg(kpi: KpiData, look: KpiLook = {}, size = { width: 480, height: 170 }): { svg: string; width: number; height: number } {
   const { width, height } = size;
   // the headline as large as the tile lets it (≈ 0.6 em a character)
   const big = Math.max(20, Math.min(54, Math.floor((width - 40) / (Math.max(4, kpi.value.length) * 0.6))));
   const small = Math.max(12, Math.min(18, Math.round(big * 0.36)));
   const block = big + kpi.lines.length * (small + 8);
   let y = (height - block) / 2 + big * 0.82;
-  const parts = [`<text x="${width / 2}" y="${y.toFixed(1)}" text-anchor="middle" font-family="${FONT}" font-size="${big}" fill="#1F2933">${esc(kpi.value)}</text>`];
+  const cx = width / 2;
+  const valueColor = look.valueColor && /^#[0-9a-f]{6}$/i.test(look.valueColor) ? look.valueColor : INK;
+  const parts = [`<text x="${cx}" y="${y.toFixed(1)}" text-anchor="middle" font-family="${FONT}" font-size="${big}" fill="${valueColor}">${esc(kpi.value)}</text>`];
   for (const line of kpi.lines) {
     y += small + 8 + (parts.length === 1 ? big * 0.1 : 0);
-    parts.push(`<text x="${width / 2}" y="${y.toFixed(1)}" text-anchor="middle" font-family="${FONT}" font-size="${small}" fill="${toneOf(line)}">${esc(line)}</text>`);
+    const c = changeOf(line);
+    const color = toneOf(c.dir, look.change);
+    if (!c.arrow) {
+      parts.push(`<text x="${cx}" y="${y.toFixed(1)}" text-anchor="middle" font-family="${FONT}" font-size="${small}" fill="${color}">${esc(c.text)}</text>`);
+      continue;
+    }
+    // arrow + text, centred together (≈ 0.55 em a character)
+    const tri = small * 0.72;
+    const gap = small * 0.3;
+    const textW = c.text.length * small * 0.55;
+    const left = cx - (tri + gap + textW) / 2;
+    const base = y - small * 0.08;
+    const top = base - tri * 0.9;
+    const points =
+      c.dir === 'up'
+        ? `${left},${base.toFixed(1)} ${(left + tri).toFixed(1)},${base.toFixed(1)} ${(left + tri / 2).toFixed(1)},${top.toFixed(1)}`
+        : `${left},${top.toFixed(1)} ${(left + tri).toFixed(1)},${top.toFixed(1)} ${(left + tri / 2).toFixed(1)},${base.toFixed(1)}`;
+    parts.push(
+      `<polygon points="${points}" fill="${color}"/>`,
+      `<text x="${(left + tri + gap).toFixed(1)}" y="${y.toFixed(1)}" font-family="${FONT}" font-size="${small}" fill="${color}">${esc(c.text)}</text>`,
+    );
   }
   return { svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${parts.join('')}</svg>`, width, height };
 }

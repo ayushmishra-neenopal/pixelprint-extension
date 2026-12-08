@@ -89,6 +89,14 @@ export interface ChartSetting {
   legend: boolean;
   labels: boolean; // value labels on the marks
   stacked?: boolean; // columns/bars of a split stacked on top of each other (Tableau's default for bars coloured by a dimension)
+  /**
+   * A KPI tile (Tableau visual): the colour of its change line's arrow. Tableau doesn't pass the
+   * sheet's label colours on, so it's set here. 'up-good' (default): ▲ green, ▼ red; 'up-bad'
+   * (costs, clawbacks): ▲ red, ▼ green; 'neutral': grey.
+   */
+  kpiChange?: 'up-good' | 'up-bad' | 'neutral';
+  /** A KPI tile's value colour: '' automatic, 'brand', or #RRGGBB. */
+  kpiColor?: string;
 }
 
 export const DEFAULT_SYMBOL = '$';

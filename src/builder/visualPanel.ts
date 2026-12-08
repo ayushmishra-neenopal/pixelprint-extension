@@ -150,13 +150,29 @@ export function visualSections(o: VisualPanelOptions): HTMLElement[] {
       <label class="bd-f" data-k="nsym-row" ${shared.startsWith('cur') ? '' : 'hidden'}><span>Currency symbol</span><input type="text" data-k="nsym" maxlength="4" placeholder="$" /></label>`
           : ''
       }
-      <small class="bd-note">The sheet's own visual, read from Tableau when you export: bars, lines and areas become editable charts; anything else goes in as Tableau's picture. Tableau doesn't pass on a number format set on the sheet itself: choose it here, or set it as the field's default format in the workbook.</small>`;
+      <div class="bd-cols-head"><span>KPI tile</span><small>when the sheet is a KPI card</small></div>
+      <label class="bd-f"><span>Change arrow</span><select data-k="kchange"><option value="up-good">Up is good (▲ green, ▼ red)</option><option value="up-bad">Up is bad (▲ red, ▼ green)</option><option value="neutral">Neutral (grey)</option></select></label>
+      <label class="bd-f"><span>Value colour</span><select data-k="kcolor">${COLOURS.map(([v, n]) => `<option value="${v}">${esc(v === '' ? 'Automatic (navy)' : n)}</option>`).join('')}<option value="#C0392B">Alert red</option></select></label>
+      <small class="bd-note">The sheet's own visual, read from Tableau when you export: bars, lines and areas become editable charts; anything else goes in as Tableau's picture. Tableau doesn't pass on a number format or label colours set on the sheet itself: choose them here, or set the number format as the field's default format in the workbook.</small>`;
     const title = body.querySelector<HTMLInputElement>('[data-k="title"]')!;
     title.value = s.chart?.title ?? '';
     title.addEventListener('input', () => {
       s.chart ??= { placement: 'only', source: 'tableau', type: 'column', series: [], grain: 'none', height: 'M', legend: true, labels: false };
       s.chart.title = title.value;
       changed(true);
+    });
+    const chartOf = () => (s.chart ??= { placement: 'only', source: 'tableau', type: 'column', series: [], grain: 'none', height: 'M', legend: true, labels: false });
+    const kchange = body.querySelector<HTMLSelectElement>('[data-k="kchange"]')!;
+    kchange.value = s.chart?.kpiChange ?? 'up-good';
+    kchange.addEventListener('change', () => {
+      chartOf().kpiChange = kchange.value as 'up-good' | 'up-bad' | 'neutral';
+      changed();
+    });
+    const kcolor = body.querySelector<HTMLSelectElement>('[data-k="kcolor"]')!;
+    kcolor.value = s.chart?.kpiColor ?? '';
+    kcolor.addEventListener('change', () => {
+      chartOf().kpiColor = kcolor.value;
+      changed();
     });
     const nfmt = body.querySelector<HTMLSelectElement>('[data-k="nfmt"]');
     const nsym = body.querySelector<HTMLInputElement>('[data-k="nsym"]');
