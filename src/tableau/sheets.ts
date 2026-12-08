@@ -2,6 +2,7 @@ import type { Column, DataTable, DataValue, GetSummaryDataOptions, Worksheet } f
 import type { SheetChart } from '../charts/model';
 import type { CondRule, ResolvedScale } from '../report/conditional';
 import type { FormatPreset } from '../report/formats';
+import { log } from '../log';
 import { isLongMeasures, pivotMeasures } from '../report/pivot';
 
 // Plain, Tableau-free shape the rest of the app (preview, exporters) works with.
@@ -54,14 +55,43 @@ const SUMMARY_OPTIONS: GetSummaryDataOptions = { ignoreSelection: true };
  * So every read of a sheet's data goes through here: one at a time, in the order asked.
  */
 let readQueue: Promise<unknown> = Promise.resolve();
-function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
-  const run = readQueue.then(task, task);
+/**
+ * One read after another. Each has a time limit: a read Tableau never answers fails (naming the
+ * sheet) and the next one goes ahead, instead of every read after it waiting for ever (the panel
+ * stuck at "Reading the dashboard…", Export never enabled).
+ */
+function oneAtATime<T>(what: string, limitMs: number, task: () => Promise<T>): Promise<T> {
+  const timed = () =>
+    new Promise<T>((resolve, reject) => {
+      const started = performance.now();
+      const timer = setTimeout(() => {
+        log(`Tableau didn't answer reading ${what} within ${Math.round(limitMs / 1000)} s: skipped`, 'warn');
+        reject(new Error(`Tableau didn't answer reading ${what} within ${Math.round(limitMs / 1000)} s`));
+      }, limitMs);
+      task().then(
+        (v) => {
+          clearTimeout(timer);
+          const ms = Math.round(performance.now() - started);
+          if (ms > 5000) log(`Reading ${what} took ${(ms / 1000).toFixed(1)} s`, 'warn');
+          resolve(v);
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  const run = readQueue.then(timed, timed);
   readQueue = run.catch(() => undefined);
   return run;
 }
 
+const PREVIEW_LIMIT_MS = 45_000;
+const ALL_ROWS_LIMIT_MS = 300_000; // every row of a big sheet, for an export
+const COLUMNS_LIMIT_MS = 20_000;
+
 export function readSheetPreview(worksheet: Worksheet, maxRows: number): Promise<SheetData> {
-  return oneAtATime(() => readPreviewNow(worksheet, maxRows));
+  return oneAtATime(`"${worksheet.name}"`, PREVIEW_LIMIT_MS, () => readPreviewNow(worksheet, maxRows));
 }
 
 async function readPreviewNow(worksheet: Worksheet, maxRows: number): Promise<SheetData> {
@@ -78,7 +108,7 @@ async function readPreviewNow(worksheet: Worksheet, maxRows: number): Promise<Sh
 }
 
 export function readSheetAll(worksheet: Worksheet): Promise<SheetData> {
-  return oneAtATime(async () => {
+  return oneAtATime(`every row of "${worksheet.name}"`, ALL_ROWS_LIMIT_MS, async () => {
     const reader = await worksheet.getSummaryDataReaderAsync(undefined, SUMMARY_OPTIONS);
     try {
       if (reader.totalRowCount === 0) {
@@ -97,7 +127,7 @@ export function readSheetAll(worksheet: Worksheet): Promise<SheetData> {
  * crosstab the measure names are data values, so a sample of rows is read and pivoted.
  */
 export async function readSheetColumns(worksheet: Worksheet): Promise<Array<{ name: string; id: string; dataType: string }>> {
-  const info = await oneAtATime(() => emptyColumns(worksheet));
+  const info = await oneAtATime(`the columns of "${worksheet.name}"`, COLUMNS_LIMIT_MS, () => emptyColumns(worksheet));
   const plain = info.map((c) => ({ name: c.fieldName, id: c.fieldId, dataType: String(c.dataType) }));
   if (!isLongMeasures(plain)) return plain;
   try {

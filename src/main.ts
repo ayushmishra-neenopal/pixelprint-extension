@@ -452,9 +452,11 @@ async function refresh(reason: string): Promise<void> {
     // the sheets are read side by side (a few at a time), not one after another
     const previews: Array<SheetData | Error> = new Array(sheets.length);
     let next = 0;
+    let done = 0;
     const worker = async () => {
       while (next < sheets.length) {
         const i = next++;
+        if (!busy && run === refreshRun) setStatus(`Reading the dashboard… ${done + 1} of ${sheets.length}`, 'busy');
         const sheet = sheets[i];
         const setting = sheetSetting(sheet.name);
         // the old panel's charts; the builder draws its own (and the panel is redone when it closes)
@@ -468,6 +470,7 @@ async function refresh(reason: string): Promise<void> {
             return d;
           })
           .catch((err: unknown) => new Error(errorText(err)));
+        done++;
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, sheets.length) }, worker));
@@ -929,6 +932,8 @@ function showBuilder(layout: ReportLayout): void {
   configureTitle('Configure the report');
   document.getElementById('configure')!.hidden = true;
   builder?.destroy(); // a report opened over another
+  // the builder's exports read their own visuals' rows: they needn't wait for the panel's first read
+  if (!busy) exportMenu?.setEnabled(true);
   builder = mountBuilder(host, {
     dashboard: dashboard!.name,
     sheets: () => dashboard?.worksheets.map((w) => w.name) ?? [],
