@@ -137,9 +137,20 @@ export function visualSections(o: VisualPanelOptions): HTMLElement[] {
 
   // ------------------------------------------------------------ Tableau visual
   function tableauBody(body: HTMLElement) {
+    // Tableau sends numbers in their field's default format: a format set on the sheet itself
+    // (e.g. "$"#,##0,,.00M on a KPI) never reaches PixelPrint, so it can be chosen here
+    const nums = s.columns.filter((c) => isNumberType(types.get(c.name)));
+    const shared = nums.length && nums.every((c) => c.format === nums[0].format) ? nums[0].format : 'auto';
+    const formats = PRESETS.filter((p) => p.kind === 'any' || p.kind === 'number');
     body.innerHTML = `
       <label class="bd-f"><span>Chart title</span><input type="text" data-k="title" maxlength="120" placeholder="Automatic" /></label>
-      <small class="bd-note">The sheet's own visual, read from Tableau when you export: bars, lines and areas become editable charts; anything else goes in as Tableau's picture.</small>`;
+      ${
+        nums.length
+          ? `<label class="bd-f"><span>Number format</span><select data-k="nfmt">${formats.map((p) => `<option value="${p.id}">${esc(p.id === 'auto' ? 'Auto (as Tableau sends it; KPIs shortened)' : p.label)}</option>`).join('')}</select></label>
+      <label class="bd-f" data-k="nsym-row" ${shared.startsWith('cur') ? '' : 'hidden'}><span>Currency symbol</span><input type="text" data-k="nsym" maxlength="4" placeholder="$" /></label>`
+          : ''
+      }
+      <small class="bd-note">The sheet's own visual, read from Tableau when you export: bars, lines and areas become editable charts; anything else goes in as Tableau's picture. Tableau doesn't pass on a number format set on the sheet itself: choose it here, or set it as the field's default format in the workbook.</small>`;
     const title = body.querySelector<HTMLInputElement>('[data-k="title"]')!;
     title.value = s.chart?.title ?? '';
     title.addEventListener('input', () => {
@@ -147,6 +158,26 @@ export function visualSections(o: VisualPanelOptions): HTMLElement[] {
       s.chart.title = title.value;
       changed(true);
     });
+    const nfmt = body.querySelector<HTMLSelectElement>('[data-k="nfmt"]');
+    const nsym = body.querySelector<HTMLInputElement>('[data-k="nsym"]');
+    const symRow = body.querySelector<HTMLElement>('[data-k="nsym-row"]');
+    if (nfmt && nsym && symRow) {
+      nfmt.value = shared;
+      nsym.value = nums.find((c) => c.symbol)?.symbol ?? '';
+      nfmt.addEventListener('change', () => {
+        for (const c of nums) c.format = nfmt.value as ColumnSetting['format'];
+        symRow.hidden = !nfmt.value.startsWith('cur');
+        if (nfmt.value.startsWith('cur') && !nsym.value) {
+          nsym.value = '$';
+          for (const c of nums) c.symbol = '$';
+        }
+        changed();
+      });
+      nsym.addEventListener('input', () => {
+        for (const c of nums) c.symbol = nsym.value;
+        changed(true);
+      });
+    }
   }
 
   // ------------------------------------------------------------ columns
@@ -219,7 +250,7 @@ export function visualSections(o: VisualPanelOptions): HTMLElement[] {
                 ? `<div class="bd-col-more">
               ${formats.length > 1 ? `<label><span>Format</span><select data-k="format">${formats.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}</select></label>` : ''}
               ${num ? `<label><span>Total</span><select data-k="total"><option value="none">None</option><option value="sum">Sum</option><option value="avg">Average</option><option value="min">Min</option><option value="max">Max</option><option value="count">Count</option></select></label>` : ''}
-              ${num && (c.format === 'cur0' || c.format === 'cur2') ? `<label class="sym"><span>Symbol</span><input type="text" data-k="symbol" maxlength="4" /></label>` : ''}
+              ${num && c.format.startsWith('cur') ?`<label class="sym"><span>Symbol</span><input type="text" data-k="symbol" maxlength="4" /></label>` : ''}
             </div>`
                 : ''
             }`;

@@ -9,7 +9,7 @@ import { buildCrossTable } from './crossTable';
 import { buildTreemap } from './treemap';
 import { buildPie, buildScatter } from './shapes';
 import { captureSheet, imageSvg } from '../tableau/viewImage';
-import { buildKpi, kpiSvg } from './kpi';
+import { buildKpi, kpiSvg, kpiValueText } from './kpi';
 import { buildMap } from './map';
 import { unpivotMeasureNames } from './measureNames';
 
@@ -44,7 +44,10 @@ export async function buildTableauVisual(w: Worksheet, raw: SheetData, setting: 
 
   // 0. a KPI card (one value on Text, nothing on Rows or Columns): a KPI tile
   const kpi = buildKpi(spec, raw);
-  if (kpi) return { placement, picture: { title, ...kpiSvg(kpi), notes: [] } };
+  if (kpi) {
+    const format = setting.columns.find((c) => c.name === kpi.field);
+    return { placement, picture: { title, ...kpiSvg({ ...kpi, value: kpiValueText(kpi, format) }), notes: [] } };
+  }
 
   // 1. bars, lines, areas: the same chart, editable in Office (a Measure Names / Measure Values
   //    sheet: its measures as rows first, one bar each)

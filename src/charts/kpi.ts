@@ -1,3 +1,4 @@
+import { presetText, shortNumber, type FormatPreset } from '../report/formats';
 import type { SheetData } from '../tableau/sheets';
 import { isNumberType } from './model';
 import { matchColumn, type SheetSpec } from './suggest';
@@ -11,6 +12,23 @@ import { matchColumn, type SheetSpec } from './suggest';
 export interface KpiData {
   value: string; // the headline, formatted as in Tableau
   lines: string[]; // the other fields on Text, in the card's order
+  field: string; // the headline's column (its format setting)
+  number?: number; // the headline's value, when it's a number
+}
+
+/**
+ * The headline as the report shows it. Tableau sends a value formatted by its FIELD's default
+ * format: a number format set on the sheet (e.g. "$"#,##0,,.00M on the KPI's Text pill) never
+ * reaches an extension. So: the format chosen for the column in PixelPrint; else ("Auto") a long
+ * plain number is shortened as a KPI shows it (24,597,644.47 → 24.60M, a currency symbol kept).
+ */
+export function kpiValueText(kpi: KpiData, format: { format: FormatPreset; symbol: string } | undefined): string {
+  const v = kpi.number;
+  if (v === undefined) return kpi.value;
+  if (format && format.format !== 'auto') return presetText(format.format, format.symbol || '$', v) ?? kpi.value;
+  const plain = /^\s*(-?)([^\d\s.,-]*)\s*-?[\d,]+(\.\d+)?\s*$/.exec(kpi.value);
+  if (!plain || Math.abs(v) < 1e4) return kpi.value;
+  return `${v < 0 ? '-' : ''}${plain[2]}${shortNumber(Math.abs(v))}`;
 }
 
 const TEXT_MARKS = new Set(['text', 'automatic']);
@@ -29,7 +47,13 @@ export function buildKpi(spec: SheetSpec, raw: SheetData): KpiData | undefined {
   const row = raw.rows[0];
   const text = (i: number) => row[i]?.text ?? '';
   const head = cols.find((c) => isNumberType(c.dataType) && text(c.i) !== '') ?? cols[0];
-  return { value: text(head.i), lines: cols.filter((c) => c !== head).map((c) => text(c.i)).filter((t) => t.trim() !== '') };
+  const v = row[head.i]?.value;
+  return {
+    value: text(head.i),
+    lines: cols.filter((c) => c !== head).map((c) => text(c.i)).filter((t) => t.trim() !== ''),
+    field: head.name,
+    ...(typeof v === 'number' && Number.isFinite(v) ? { number: v } : {}),
+  };
 }
 
 const FONT = 'Roboto, Helvetica, Arial, sans-serif';

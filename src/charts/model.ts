@@ -514,7 +514,13 @@ function measureStyle(data: SheetData, i: number, format: { preset: FormatPreset
   const p = format?.preset;
   if (!p || p === 'auto' || presetKind(p) !== 'number') return tableau;
   const decimals = p === 'int' || p === 'cur0' || p === 'pct0' ? 0 : p === 'pct1' ? 1 : 2;
-  return { ...tableau, prefix: p.startsWith('cur') ? format.symbol : '', percent: p.startsWith('pct'), unit: '', decimals, thousands: true, indian: false };
+  // short (24.60M): one unit for the whole measure, by its largest value
+  let unit = p === 'mil' || p === 'curmil' ? 'M' : '';
+  if (p === 'short' || p === 'curshort') {
+    const max = Math.max(0, ...data.rows.map((r) => (typeof r[i]?.value === 'number' ? Math.abs(r[i]!.value as number) : 0)));
+    unit = max >= 1e9 ? 'B' : max >= 1e6 ? 'M' : max >= 1e3 ? 'K' : '';
+  }
+  return { ...tableau, prefix: p.startsWith('cur') ? format.symbol : '', percent: p.startsWith('pct'), unit, decimals, thousands: true, indian: false };
 }
 
 /**

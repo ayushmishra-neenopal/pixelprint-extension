@@ -3,16 +3,20 @@ import { toExcelDate } from './columns';
 // Column format overrides (template, Phase 4c). 'auto' keeps Tableau's formatting.
 // Each preset maps to one Excel number format AND one PDF text rendering, so both agree.
 
-export type FormatPreset = 'auto' | 'int' | 'dec2' | 'pct0' | 'pct1' | 'cur0' | 'cur2' | 'date-dmy' | 'date-iso' | 'date-slash';
+export type FormatPreset = 'auto' | 'int' | 'dec2' | 'short' | 'mil' | 'pct0' | 'pct1' | 'cur0' | 'cur2' | 'curshort' | 'curmil' | 'date-dmy' | 'date-iso' | 'date-slash';
 
 export const PRESETS: Array<{ id: FormatPreset; label: string; kind: 'any' | 'number' | 'date' }> = [
   { id: 'auto', label: 'Auto (as in Tableau)', kind: 'any' },
   { id: 'int', label: 'Whole number 1,235', kind: 'number' },
   { id: 'dec2', label: '2 decimals 1,234.57', kind: 'number' },
+  { id: 'short', label: 'Short 24.60M', kind: 'number' },
+  { id: 'mil', label: 'Millions 0.02M', kind: 'number' },
   { id: 'pct0', label: 'Percent 12%', kind: 'number' },
   { id: 'pct1', label: 'Percent 12.3%', kind: 'number' },
   { id: 'cur0', label: 'Currency $1,235', kind: 'number' },
   { id: 'cur2', label: 'Currency $1,234.57', kind: 'number' },
+  { id: 'curshort', label: 'Currency short $24.60M', kind: 'number' },
+  { id: 'curmil', label: 'Currency millions $0.02M', kind: 'number' },
   { id: 'date-dmy', label: 'Date 01-Dec-2024', kind: 'date' },
   { id: 'date-iso', label: 'Date 2024-12-01', kind: 'date' },
   { id: 'date-slash', label: 'Date 01/12/2024', kind: 'date' },
@@ -38,6 +42,15 @@ export function presetExcelFormat(p: FormatPreset, symbol: string): string | und
       return `${s}#,##0`;
     case 'cur2':
       return `${s}#,##0.00`;
+    // Excel picks the unit by size (two conditions, then the rest in thousands)
+    case 'short':
+      return '[>=1000000000]#,##0.00,,,"B";[>=1000000]#,##0.00,,"M";#,##0.00,"K"';
+    case 'curshort':
+      return `[>=1000000000]${s}#,##0.00,,,"B";[>=1000000]${s}#,##0.00,,"M";${s}#,##0.00,"K"`;
+    case 'mil':
+      return '#,##0.00,,"M"';
+    case 'curmil':
+      return `${s}#,##0.00,,"M"`;
     case 'date-dmy':
       return 'dd-mmm-yyyy';
     case 'date-iso':
@@ -49,7 +62,13 @@ export function presetExcelFormat(p: FormatPreset, symbol: string): string | und
   }
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** 24.60M, 1.46M, 18.06K, 812.00: two decimals in the value's unit (as a KPI's "#,##0,,.00M"). */
+export function shortNumber(abs: number): string {
+  const [d, u] = abs >= 1e9 ? [1e9, 'B'] : abs >= 1e6 ? [1e6, 'M'] : abs >= 1e3 ? [1e3, 'K'] : [1, ''];
+  return (abs / d).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + u;
+}
+
+const MONTHS =['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
  * Text for the PDF/preview in a preset; null = keep Tableau's text (auto, or the value
@@ -76,6 +95,14 @@ export function presetText(p: FormatPreset, symbol: string, value: unknown): str
         return neg + symbol + fixed(abs, 0);
       case 'cur2':
         return neg + symbol + fixed(abs, 2);
+      case 'short':
+        return neg + shortNumber(abs);
+      case 'curshort':
+        return neg + symbol + shortNumber(abs);
+      case 'mil':
+        return neg + fixed(abs / 1e6, 2) + 'M';
+      case 'curmil':
+        return neg + symbol + fixed(abs / 1e6, 2) + 'M';
     }
   }
   if (kind === 'date') {
