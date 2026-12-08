@@ -33,9 +33,9 @@ import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
 import { readSheetSpec, type SheetSpec } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
-import { captureSheet, imageSvg, workbookName } from './tableau/viewImage';
+import { captureSheet, forgetImages, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage } from './tableau/cleanDashboard';
-import { keepFile, saveReport, StoreOffline, type FileFormat, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
+import { keepFile, NameTaken, saveReport, StoreOffline, type FileFormat, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
 import { friendlyError, startProgress, toast } from './ui/feedback';
@@ -45,12 +45,13 @@ import { mountBuilder, type BlockContent, type Builder } from './builder/builder
 import { autoLayout, cleanLayout, contentsOf, emptyLayout, readingOrder } from './builder/model';
 import { drawPlacedCharts, placedBlocks, planPlaced, type PlacedSource } from './export/placed';
 import { defaultColumn } from './report/template';
+import { applyReportFilters, describeFilter, fieldInfos, filtersOn, type ReportFilter } from './report/reportFilters';
 import { defaultAgg, isDateType, isNumberType } from './charts/model';
 import { suggestFromSpec } from './charts/suggest';
 import { describeTableauVisual } from './charts/tableauVisual';
 import { FORMATS, setupExportMenu, setupSizeModes, type ReportFormat } from './ui/panelChrome';
 import { setupGuide } from './ui/guide';
-import { addRecentFile, reopenEntry, showEntry, signOutInZone, type FrameControl, type WindowScreen } from './app/entry';
+import { addRecentFile, openWindowScreen, reopenEntry, showEntry, signOutInZone, type FrameControl, type WindowScreen } from './app/entry';
 
 const PREVIEW_ROWS = 200; // enough to see 5b colours on chart sheets whose first rows are another mark layer; the box scrolls
 const CHART_PREVIEW_ROWS = 5000; // 5c: rows read for a sheet's chart preview (exports read every row)
@@ -90,6 +91,16 @@ let thumbsLoading = false;
 let builder: Builder | undefined;
 /** Each sheet's rows as last read (the builder draws its blocks from them). */
 const rawPreviews = new Map<string, SheetData>();
+/** The dashboard's inventory, kept until the dashboard changes (filters, parameters, Refresh). */
+let inventoryNow: Promise<Inventory> | undefined;
+const inventory = (): Promise<Inventory> => {
+  if (!inventoryNow) {
+    const p = readInventory(dashboard!);
+    inventoryNow = p;
+    p.catch(() => inventoryNow === p && (inventoryNow = undefined));
+  }
+  return inventoryNow;
+};
 /** Each sheet's design (Rows, Columns, Marks), read once: suggests charts, explains Tableau visuals. */
 const specs = new Map<string, Promise<SheetSpec | undefined>>();
 let saveTimer = 0;
@@ -203,6 +214,11 @@ function showInPage(url: string, payload: string, width: number, height: number)
   });
 }
 
+/** The page is ready to be seen: the loading screen goes. */
+function booted(): void {
+  document.body.classList.remove('booting');
+}
+
 async function start(): Promise<void> {
   // Development only: ?mock replaces Tableau with a fake dashboard (src/dev/mockTableau.ts).
   // `npm run build` has DEV false and MODE 'production', so the mock never ships; the
@@ -287,6 +303,7 @@ async function start(): Promise<void> {
       email = '';
     }
     document.body.classList.add('in-window');
+    // (the loading screen goes once Home or the report is up, below)
     fitWindowToScreen();
     showEntry({
       mode: 'window',
@@ -309,14 +326,24 @@ async function start(): Promise<void> {
       suggestReportName: () => suggestReportName(dashboard?.name ?? ''),
       onSignOut: () => tableau.extensions.ui.closeDialog(JSON.stringify({ action: 'signout' })),
     });
+    booted();
+    // the window takes the focus as it opens: its first click then reaches the page (an
+    // unfocused window can spend a click just coming to the front, so Next needed two)
+    window.focus();
+    (document.activeElement as HTMLElement | null)?.focus?.();
   } else {
     // the toolbar: each action opens the window at its screen; recent files below
     showEntry({ mode: 'zone', dashboard: dashboard.name, onOpenPanel: () => undefined, onOpenWindow: (s) => void openWindow(s), frame: dashboardFrame(dashboard) });
+    booted();
   }
   const homeButton = document.getElementById('home') as HTMLButtonElement;
   homeButton.innerHTML = '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/></svg>';
   homeButton.hidden = false;
-  homeButton.addEventListener('click', reopenEntry);
+  homeButton.addEventListener('click', () => void leaveReport(reopenEntry));
+  // closing the window with unsaved changes: the browser asks
+  window.addEventListener('beforeunload', (e) => {
+    if (builder && dirty) e.preventDefault();
+  });
 
   renderEnvironment();
   exportMenu = setupExportMenu((f) => void exportReport(f));
@@ -417,24 +444,33 @@ async function refresh(reason: string): Promise<void> {
   if (!busy) setStatus('Reading the dashboard…', 'busy');
 
   try {
+    inventoryNow = undefined; // the dashboard changed: read it again when asked
+    forgetImages(); // and Tableau's pictures of it
     const [filters, params] = await Promise.all([readFilters(dashboard), readParameters(dashboard)]);
-    const previews: Array<SheetData | Error> = [];
     const sheets = orderedWorksheets();
-    for (const sheet of sheets) {
-      const setting = sheetSetting(sheet.name);
-      const chart = wantsChart(setting);
-      previews.push(
+    const inBuilder = !!builder;
+    // the sheets are read side by side (a few at a time), not one after another
+    const previews: Array<SheetData | Error> = new Array(sheets.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < sheets.length) {
+        const i = next++;
+        const sheet = sheets[i];
+        const setting = sheetSetting(sheet.name);
+        // the old panel's charts; the builder draws its own (and the panel is redone when it closes)
+        const chart = wantsChart(setting) && !inBuilder;
         // 5c: a chart needs more than the table preview's first rows to be right (the builder: any block may be a chart)
-        await readSheetPreview(sheet, chart || builder ? CHART_PREVIEW_ROWS : PREVIEW_ROWS)
+        previews[i] = await readSheetPreview(sheet, chart || inBuilder ? CHART_PREVIEW_ROWS : PREVIEW_ROWS)
           .then(async (raw) => {
             rawPreviews.set(sheet.name, raw);
             const d = applyColumns(firstRows(raw, PREVIEW_ROWS), setting);
             if (chart) d.chart = await sheetChart(sheet, raw, setting);
             return d;
           })
-          .catch((err: unknown) => new Error(errorText(err))),
-      );
-    }
+          .catch((err: unknown) => new Error(errorText(err)));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, sheets.length) }, worker));
     if (run !== refreshRun) return; // a newer refresh started meanwhile
 
     renderFilters(filters);
@@ -841,10 +877,12 @@ async function openReport(setup: ReportSetup): Promise<void> {
   if (!dashboard) return;
   let report: ReportSetup = { ...setup, dashboard: dashboard.name };
   if (!setup.id) {
+    report = { ...report, options: report.options ?? { title: report.name } };
     try {
       report = (await saveReport(report)).report;
       log(`Report "${report.name}" saved (${report.id})`, 'ok');
     } catch (err) {
+      if (err instanceof NameTaken) throw err; // back to the name step, which says so
       // still build it; it just isn't kept
       log(`Report "${report.name}" not saved: ${errorText(err)}`, 'warn');
       toast('warn', 'Report not saved', err instanceof StoreOffline ? err.message : `It can still be exported. ${errorText(err)}`);
@@ -853,15 +891,24 @@ async function openReport(setup: ReportSetup): Promise<void> {
   // the builder's pages: saved ones; a report from before the builder gets its visuals laid out;
   // a new report starts with one empty page
   const layout = cleanLayout(report.layout) ?? (setup.id ? autoLayout(report.sheets, report.dashboardPicture, defaultShow) : emptyLayout());
-  currentReport = { ...report, layout };
+  currentReport = { ...report, layout, options: report.options ?? (setup.id ? undefined : { title: report.name }) };
   reportName = report.name;
   const missing = contentsOf(layout).sheets.filter((n) => !dashboard!.worksheets.some((w) => w.name === n));
   if (missing.length) toast('warn', 'Some visuals are no longer on this dashboard', missing.join(', '));
   (document.getElementById('page-size') as HTMLSelectElement).value = report.pageSize;
   (document.getElementById('orientation') as HTMLSelectElement).value = report.orientation;
   followLayout(layout);
+  dirty = false;
   showBuilder(layout);
   void refresh(`report "${report.name}" opened`);
+}
+
+/** The toolbar's settings button says what it opens (in the builder: only the filters and parameters). */
+function configureTitle(text: string): void {
+  const b = document.getElementById('configure');
+  if (!b) return;
+  b.title = text;
+  b.setAttribute('aria-label', text);
 }
 
 /** The panel's ticks follow the builder's pages (the old panel and the exports read them). */
@@ -878,6 +925,9 @@ function showBuilder(layout: ReportLayout): void {
   const host = document.getElementById('builder')!;
   document.querySelector<HTMLElement>('main.panel-body')!.hidden = true;
   host.hidden = false;
+  configureTitle('Configure the report');
+  document.getElementById('configure')!.hidden = true;
+  builder?.destroy(); // a report opened over another
   builder = mountBuilder(host, {
     dashboard: dashboard!.name,
     sheets: () => dashboard?.worksheets.map((w) => w.name) ?? [],
@@ -898,29 +948,156 @@ function showBuilder(layout: ReportLayout): void {
     },
     defaultShow,
     content: blockContent,
+    context: () => buildContext([], [], tableau.extensions.environment.tableauVersion),
     explain: explainBlock,
-    openSettings: () => void openConfigure(),
+    visual: visualOf,
+    suggest: async (block) => {
+      if (block.source.kind !== 'sheet') return undefined;
+      const sheet = dashboard?.worksheets.find((w) => w.name === (block.source as { sheet: string }).sheet);
+      if (!sheet) return undefined;
+      const raw = await previewOf(sheet.name);
+      const spec = await specOf(sheet);
+      return spec ? suggestFromSpec(spec, raw.columns.map((c) => ({ name: c.name, id: c.id, dataType: c.dataType })), raw) : undefined;
+    },
+    fields: async (blocks) => {
+      const raws: SheetData[] = [];
+      for (const name of new Set(blocks.flatMap((b) => (b.source.kind === 'sheet' ? [b.source.sheet] : [])))) {
+        const raw = await previewOf(name).catch(() => undefined);
+        if (raw) raws.push(raw);
+      }
+      return fieldInfos(raws);
+    },
     changed: (next) => {
       if (!currentReport) return;
       currentReport = { ...currentReport, layout: next };
       followLayout(next);
-      // saved a moment after the last change
-      clearTimeout(saveTimer);
-      saveTimer = window.setTimeout(() => {
-        const report = reportNow();
-        if (report?.id) void saveReport(report).catch((err: unknown) => log(`Report not saved: ${errorText(err)}`, 'warn'));
-      }, 800);
+      // kept in memory: saved on export, on Save, or when leaving (asked)
+      markDirty();
     },
+    options: () => currentReport?.options ?? {},
+    fallback: () => ({
+      title: template?.title.trim() || dashboard!.name,
+      subtitle: template?.subtitle.trim() ?? '',
+      footerText: template?.footerText.trim() ?? '',
+      coverPage: template?.coverPage ?? false,
+      coverNote: template?.coverNote ?? '',
+      contents: template?.contents ?? false,
+      contentsGroups: template?.contentsGroups ?? true,
+      watermark: template?.watermark?.trim() ?? '',
+      watermarkSkipFront: false,
+      logo: template?.branding.logo ?? '',
+      brandColor: template?.branding.color ?? DEFAULT_BRAND_COLOR,
+      theme: template?.theme ?? 'classic',
+      negatives: template?.negatives ?? 'tableau',
+      negativeRed: template?.negativeRed ?? false,
+      zeroDash: template?.zeroDash ?? false,
+      accountingTotals: template?.accountingTotals ?? false,
+      filters: [],
+    }),
+    setOptions: (options) => {
+      if (!currentReport) return;
+      currentReport = { ...currentReport, options };
+      markDirty();
+    },
+    listing: async () => {
+      const inv = await inventory();
+      const t = reconcile(savedTemplate(), inv).template;
+      return {
+        filters: inv.filters.map((f) => ({ field: f.field, show: t.filters[f.field]?.show ?? true, label: t.filters[f.field]?.label ?? '', sheets: f.sheets })),
+        showAll: t.showUnfilteredFilters,
+        parameters: inv.parameters.map((p) => ({ name: p.name, show: t.parameters[p.name]?.show ?? false, label: t.parameters[p.name]?.label ?? '', value: p.value })),
+      };
+    },
+    setListing: async (l) => {
+      // the workbook's template, as Configure saves it
+      const inv = await inventory();
+      const { template: current } = reconcile(savedTemplate(), inv);
+      const next: ReportTemplate = {
+        ...current,
+        filters: { ...current.filters, ...Object.fromEntries(l.filters.map((f) => [f.field, { ...current.filters[f.field], show: f.show, label: f.label }])) },
+        showUnfilteredFilters: l.showAll,
+        parameters: { ...current.parameters, ...Object.fromEntries(l.parameters.map((p) => [p.name, { ...current.parameters[p.name], show: p.show, label: p.label }])) },
+        revision: current.revision + 1,
+        savedAt: new Date().toISOString(),
+      };
+      tableau.extensions.settings.set(TEMPLATE_SETTINGS_KEY, JSON.stringify(next));
+      await tableau.extensions.settings.saveAsync();
+      await checkTemplate('export', inv);
+      log(`Listed filters and parameters saved (template revision ${next.revision}). Save the workbook to keep it`, 'ok');
+    },
+    save: () => void saveNow(),
+    // "Save & close": saved without asking, then the Saved reports page
+    done: () =>
+      void (async () => {
+        if (dirty && !(await saveNow())) return; // not saved: stay (the bar says why)
+        await leaveReport(() => openWindowScreen('saved', currentReport?.id));
+      })(),
+    schedule: () => void leaveReport(() => openWindowScreen('schedule', currentReport?.id)),
   }, layout);
+}
+
+/** The open report has changes that aren't saved yet. */
+let dirty = false;
+function markDirty(): void {
+  dirty = true;
+  builder?.saveState('dirty');
+}
+
+/**
+ * Leaving the report (Done, Schedule, Home): with unsaved changes, ask first: Save, Don't save
+ * (the saved version stays), or stay. Then `next`.
+ */
+async function leaveReport(next: () => void): Promise<void> {
+  if (builder && dirty) {
+    const choice = await builder.confirmLeave(currentReport?.name ?? 'this report');
+    if (choice === 'cancel') return;
+    if (choice === 'save') {
+      await saveNow();
+      if (dirty) return; // not saved: stay (the bar says why)
+    } else {
+      dirty = false;
+      builder.saveState('saved');
+    }
+  }
+  next();
+}
+
+/** Save the open report now (the builder's bar shows how it went). */
+async function saveNow(): Promise<boolean> {
+  clearTimeout(saveTimer);
+  const report = reportNow();
+  if (!report?.id) {
+    builder?.saveState('error', "PixelPrint's helper isn't running");
+    return false;
+  }
+  dirty = false; // a change made while saving marks it again
+  builder?.saveState('saving');
+  try {
+    const saved = (await saveReport(report)).report;
+    // the helper's dates and files; the pages and options as they are NOW (edits made while saving stay)
+    currentReport = { ...saved, layout: currentReport?.layout ?? report.layout, options: currentReport?.options ?? report.options };
+    builder?.saveState(dirty ? 'dirty' : 'saved');
+    return true;
+  } catch (err) {
+    dirty = true;
+    log(`Report not saved: ${errorText(err)}`, 'warn');
+    builder?.saveState('error', err instanceof StoreOffline ? "PixelPrint's helper isn't running" : errorText(err));
+    return false;
+  }
 }
 
 /** The export panel without a report (Home → "Open the export panel"). */
 function hideBuilder(): void {
+  const was = builder;
+  builder?.destroy();
   builder = undefined;
+  if (was) scheduleRefresh('the builder closed');
   const host = document.getElementById('builder')!;
   host.hidden = true;
   host.replaceChildren();
   document.querySelector<HTMLElement>('main.panel-body')!.hidden = false;
+  configureTitle('Configure the report');
+  document.getElementById('configure')!.hidden = !isAuthoring();
 }
 
 /** How a sheet shows when first placed: as Configure set it up, else its Tableau visual. */
@@ -940,16 +1117,69 @@ const specOf = (sheet: Worksheet): Promise<SheetSpec | undefined> => {
  * rules, chart) with the chart switched off (table), PixelPrint's (chart) or the Tableau visual's.
  * A sheet without a chart set up gets one suggested from its design.
  */
-async function settingFor(sheet: Worksheet, show: ShowAs, raw: SheetData): Promise<SheetSetting> {
-  const base: SheetSetting = sheetSetting(sheet.name) ?? {
-    name: sheet.name,
-    include: true,
-    title: '',
-    columns: raw.columns.map((c) => defaultColumn({ name: c.name, id: c.id, dataType: c.dataType })),
-  };
+async function settingFor(sheet: Worksheet, show: ShowAs, raw: SheetData, own?: SheetSetting): Promise<SheetSetting> {
+  const base = baseSetting(sheet, raw, own);
   if (show === 'table') return { ...base, chart: undefined };
   const chart = base.chart ?? (await suggestedChart(sheet, raw));
   return { ...base, chart: { ...chart, placement: 'only', source: show === 'tableau' ? 'tableau' : 'pixelprint' } };
+}
+
+/** A visual's settings: its own (edited in the builder), else the workbook's (Configure), else defaults. */
+function baseSetting(sheet: Worksheet, raw: SheetData, own?: SheetSetting): SheetSetting {
+  return remapFields(
+    own ??
+      sheetSetting(sheet.name) ?? {
+        name: sheet.name,
+        include: true,
+        title: '',
+        columns: raw.columns.map((c) => defaultColumn({ name: c.name, id: c.id, dataType: c.dataType })),
+      },
+    raw,
+  );
+}
+
+/**
+ * A copy of a visual's settings with fields Tableau renamed (a new caption) followed by their
+ * field id, so their headings, formats, rules and chart roles stay (Configure's "Fix mapping").
+ */
+function remapFields(setting: SheetSetting, raw: SheetData): SheetSetting {
+  const s = structuredClone(setting);
+  const names = new Set(raw.columns.map((c) => c.name));
+  const local = (id: string) => id.replace(/^\[[^\]]*\]\./, '');
+  const byId = (id?: string) => (id ? raw.columns.find((c) => c.id === id || local(c.id ?? '') === local(id)) : undefined);
+  const fix = <T extends { name: string; id?: string }>(f: T | undefined): void => {
+    if (!f || names.has(f.name)) return;
+    const now = byId(f.id);
+    if (now) f.name = now.name;
+  };
+  s.columns.forEach(fix);
+  if (s.chart) [s.chart.x, s.chart.splitBy, s.chart.panelBy, ...s.chart.series].forEach(fix);
+  return s;
+}
+
+/** A sheet's first rows as the panel last read them (filters and parameters as they are now). */
+async function previewOf(name: string): Promise<SheetData> {
+  const sheet = dashboard?.worksheets.find((w) => w.name === name);
+  if (!sheet) throw new Error(`"${name}" is no longer on this dashboard.`);
+  const raw = rawPreviews.get(name) ?? (await readSheetPreview(sheet, CHART_PREVIEW_ROWS));
+  rawPreviews.set(name, raw);
+  return raw;
+}
+
+/** The builder's right panel: a sheet block's settings as they apply now, and the sheet's columns. */
+async function visualOf(block: LayoutBlock): Promise<{ setting: SheetSetting; columns: Array<{ name: string; id: string; dataType: string }> } | undefined> {
+  if (block.source.kind !== 'sheet') return undefined;
+  const sheet = dashboard?.worksheets.find((w) => w.name === (block.source as { sheet: string }).sheet);
+  if (!sheet) return undefined;
+  const raw = await previewOf(sheet.name);
+  const setting = baseSetting(sheet, raw, block.setting);
+  if (block.show !== 'table' && !setting.chart) setting.chart = await suggestedChart(sheet, raw);
+  return { setting, columns: raw.columns.map((c) => ({ name: c.name, id: c.id, dataType: c.dataType })) };
+}
+
+/** A visual's filters: its own, else the report's. */
+function filtersFor(block: LayoutBlock): ReportFilter[] {
+  return block.filters ?? currentReport?.options?.filters ?? [];
 }
 
 /** A chart like the sheet's own (from its design), else dates or the first text column across, the first measure up. */
@@ -987,15 +1217,19 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
   const name = block.source.sheet;
   const sheet = dashboard.worksheets.find((w) => w.name === name);
   if (!sheet) return { kind: 'error', text: `"${name}" is no longer on this dashboard.` };
-  const raw = rawPreviews.get(name) ?? (await readSheetPreview(sheet, CHART_PREVIEW_ROWS));
-  rawPreviews.set(name, raw);
-  const setting = await settingFor(sheet, block.show, raw);
-  if (block.show === 'table') return { kind: 'table', data: applyColumns(firstRows(raw, PREVIEW_ROWS), setting) };
+  const all = await previewOf(name);
+  const filters = filtersFor(block);
+  const raw = applyReportFilters(all, filters);
+  const filtered = filtersOn(all, filters).map((f) => describeFilter(f));
+  const setting = await settingFor(sheet, block.show, raw, block.setting);
+  // the columns (and colour scales) over every row read, then the first rows shown
+  // every row read (groups and totals add up as in the exports); the builder shows what fits
+  if (block.show === 'table') return { kind: 'table', data: applyColumns(raw, setting), filtered };
   const chart = await sheetChart(sheet, raw, setting);
   if (!chart || (!chart.model && !chart.picture && !chart.table)) {
-    return { kind: 'error', text: `${chart?.problem ?? 'No chart could be made from this sheet'}. Try Table, or set the chart up under "Columns, rules and chart settings".` };
+    return { kind: 'error', text: `${chart?.problem ?? 'No chart could be made from this sheet'}. Try Table, or set the chart up under "Chart" in the panel on the right.`, filtered };
   }
-  return { kind: 'chart', chart };
+  return { kind: 'chart', chart, filtered };
 }
 
 /** What the exports make of a block, for the builder's inspector. */
@@ -1003,10 +1237,10 @@ async function explainBlock(block: LayoutBlock): Promise<string> {
   if (block.source.kind === 'dashboard') return "Tableau's picture of the whole dashboard.";
   if (block.source.kind === 'text') return 'Your own words, formatted.';
   const name = block.source.sheet;
-  if (block.show === 'table') return "The sheet's rows as a table, with the column labels, formats and rules from its settings. Rows that don't fit the box continue on the next page (Excel gets every row).";
+  if (block.show === 'table') return "The sheet's rows as a table. Rows that don't fit the box continue on the next pages (Excel gets every row).";
   if (block.show === 'chart') {
-    const own = sheetSetting(name)?.chart;
-    return `PixelPrint's chart${own ? ', as set up in the sheet\'s settings' : ', suggested from the sheet'}: an editable chart in PowerPoint, Word and Excel.`;
+    const own = (block.setting ?? sheetSetting(name))?.chart;
+    return `PixelPrint's chart${own ? '' : ', suggested from the sheet'}: an editable chart in PowerPoint, Word and Excel. Change it under "Chart" below.`;
   }
   const sheet = dashboard?.worksheets.find((w) => w.name === name);
   const raw = rawPreviews.get(name);
@@ -1034,14 +1268,23 @@ function reportNow(format?: FileFormat): ReportSetup | undefined {
 /** After an export: the file goes into the saved report's folder, and the report keeps its latest settings. */
 async function keepWithReport(format: ReportFormat, file: { data: BlobPart; name: string } | undefined): Promise<void> {
   const report = reportNow(format);
-  if (!report?.id || !file) return;
+  const label = FORMATS[format].label;
+  if (!report?.id || !file) {
+    builder?.exported(`${label} exported (not kept: the report isn't saved)`);
+    return;
+  }
   try {
     const data = file.data instanceof Blob || file.data instanceof ArrayBuffer || file.data instanceof Uint8Array ? file.data : new Blob([file.data]);
     await keepFile(report.id, file.name, data);
-    currentReport = (await saveReport(report)).report;
+    dirty = false; // exporting saves the report
+    const saved = (await saveReport(report)).report;
+    currentReport = { ...saved, layout: currentReport?.layout ?? report.layout, options: currentReport?.options ?? report.options };
     log(`"${file.name}" kept with the saved report "${report.name}"`, 'ok');
+    builder?.saveState(dirty ? 'dirty' : 'saved');
+    builder?.exported(`${label} exported and kept with "${report.name}"`);
   } catch (err) {
     log(`"${file.name}" not kept with the saved report: ${errorText(err)}`, 'warn');
+    builder?.exported(`${label} exported (not kept with the report: ${errorText(err)})`);
   }
 }
 
@@ -1114,15 +1357,16 @@ async function exportReport(format: ReportFormat): Promise<void> {
     // the report builder: every format but CSV puts each visual where it is on its page
     if (builder && format !== 'csv') {
       const layout = builder.layout();
-      const plan = planPlaced(layout, pdfOptions(), await readPlaced(layout, progress));
       const ctx = buildContext(filters, params.values, tableau.extensions.environment.tableauVersion);
-      const rows = plan.pages.reduce((n, p) => n + p.items.reduce((m, it) => m + (it.kind === 'table' && !it.continued ? (it.rowsTotal ?? 0) : 0), 0), 0);
+      const plan = planPlaced(layout, pdfOptions(), await readPlaced(layout, progress), ctx);
+      const rows = plan.pages.reduce((n, p) => n + p.items.reduce((m, it) => m + (it.kind === 'table' && !it.continued ? (it.grid?.count ?? 0) : 0), 0), 0);
       progress.step(`Building the ${label} file (${plan.pages.length} page${plan.pages.length === 1 ? '' : 's'})…`);
       await new Promise((r) => setTimeout(r, 0));
       const fileName = `${safeFileName(reportName || ctx.title)} ${timestamp()}.${format}`;
       let summary: string;
       if (format === 'pdf') {
         await drawPlacedCharts(plan); // here: the worker has no fonts to measure with
+        if (ctx.watermark) ctx.watermarkImage = watermarkPng(ctx.watermark, ctx.brandColor, plan.geometry.width, plan.geometry.height);
         const { blob, pageCount } = await buildPdfOffThread(ctx, [], pdfOptions(), plan);
         const problems = await checkPdf(blob, pageCount);
         problems.forEach((p) => log(`PDF check: ${p.message}`, p.level));
@@ -1246,6 +1490,31 @@ async function exportReport(format: ReportFormat): Promise<void> {
   }
 }
 
+/**
+ * The watermark as a see-through PNG the size of the page (2 px per point): diagonal, bold, in
+ * the brand colour. The PDF lays it on top of each page, so tables and charts don't hide it.
+ */
+function watermarkPng(text: string, color: string, widthPt: number, heightPt: number): string {
+  const k = 2;
+  const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(widthPt * k), height: Math.round(heightPt * k) });
+  const g = canvas.getContext('2d')!;
+  const angle = -Math.atan2(heightPt, widthPt) * 0.75;
+  g.translate(canvas.width / 2, canvas.height / 2);
+  g.rotate(angle);
+  g.globalAlpha = 0.08;
+  g.fillStyle = color;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  let size = 200 * k;
+  g.font = `700 ${size}px 'Segoe UI', Roboto, Arial, sans-serif`;
+  const room = Math.hypot(widthPt, heightPt) * k * 0.7;
+  const w = g.measureText(text).width;
+  if (w > room) size = Math.floor((size * room) / w);
+  g.font = `700 ${size}px 'Segoe UI', Roboto, Arial, sans-serif`;
+  g.fillText(text, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
 /** Every builder block's data, read in full for the export: its columns applied and its chart as chosen. */
 async function readPlaced(layout: ReportLayout, progress: { step(text: string): void }): Promise<Map<string, PlacedSource>> {
   const out = new Map<string, PlacedSource>();
@@ -1267,9 +1536,10 @@ async function readPlaced(layout: ReportLayout, progress: { step(text: string): 
       continue;
     }
     progress.step(`Reading "${title}" (${i + 1} of ${blocks.length})…`);
-    const raw = raws.get(name) ?? (await readSheetAll(sheet));
-    raws.set(name, raw);
-    const setting = await settingFor(sheet, block.show, raw);
+    const all = raws.get(name) ?? (await readSheetAll(sheet));
+    raws.set(name, all);
+    const raw = applyReportFilters(all, filtersFor(block));
+    const setting = await settingFor(sheet, block.show, raw, block.setting);
     const data = applyColumns(raw, setting);
     if (block.show !== 'table') data.chart = await sheetChart(sheet, raw, setting);
     data.displayName = title;
@@ -1308,30 +1578,53 @@ async function drawCharts(data: SheetData[], ctx: ReportContext, options: PdfOpt
 }
 
 function buildContext(filters: AppliedFilter[], params: ParameterValue[], tableauVersion: string): ReportContext {
+  // a report open in the builder has its own title, cover, contents, footer and watermark
+  const o = builder ? currentReport?.options : undefined;
+  const own = (v: string | undefined) => (v !== undefined ? v.trim() : undefined);
   return {
     dashboard: dashboard!.name,
-    title: template?.title.trim() || dashboard!.name,
-    subtitle: template?.subtitle.trim() ?? '',
-    footerText: template?.footerText.trim() ?? '',
+    title: own(o?.title) || template?.title.trim() || dashboard!.name,
+    subtitle: own(o?.subtitle) ?? template?.subtitle.trim() ?? '',
+    footerText: own(o?.footerText) ?? template?.footerText.trim() ?? '',
     templateRevision: template?.revision ?? 0,
-    brandColor: template?.branding.color ?? DEFAULT_BRAND_COLOR,
-    logo: template?.branding.logo ?? '',
-    negatives: template?.negatives ?? 'tableau',
-    negativeRed: template?.negativeRed ?? false,
-    coverPage: template?.coverPage ?? false,
-    coverNote: template?.coverNote ?? '',
-    contents: template?.contents ?? false,
-    contentsGroups: template?.contentsGroups ?? true,
-    watermark: template?.watermark?.trim() ?? '',
-    theme: template?.theme ?? 'classic',
-    zeroDash: template?.zeroDash ?? false,
-    accountingTotals: template?.accountingTotals ?? false,
+    brandColor: o?.brandColor || template?.branding.color || DEFAULT_BRAND_COLOR,
+    logo: o?.logo ?? template?.branding.logo ?? '',
+    negatives: o?.negatives ?? template?.negatives ?? 'tableau',
+    negativeRed: o?.negativeRed ?? template?.negativeRed ?? false,
+    coverPage: o?.coverPage ?? template?.coverPage ?? false,
+    coverNote: o?.coverNote ?? template?.coverNote ?? '',
+    contents: o?.contents ?? template?.contents ?? false,
+    contentsGroups: o?.contentsGroups ?? template?.contentsGroups ?? true,
+    watermark: own(o?.watermark) ?? template?.watermark?.trim() ?? '',
+    watermarkSkipFront: o?.watermarkSkipFront ?? false,
+    theme: o?.theme ?? template?.theme ?? 'classic',
+    zeroDash: o?.zeroDash ?? template?.zeroDash ?? false,
+    accountingTotals: o?.accountingTotals ?? template?.accountingTotals ?? false,
     generatedAt: new Date(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    filters: template ? templateFilters(template, filters) : filters,
+    filters: [...(template ? templateFilters(template, filters) : filters), ...(builder ? builderFilters() : [])],
     parameters: template ? templateParameters(template, params) : params,
     tableauVersion,
   };
+}
+
+/** The builder's filters as the report lists them, on the sheets they narrow. */
+function builderFilters(): AppliedFilter[] {
+  const out = new Map<string, AppliedFilter>();
+  for (const { block } of builder ? readingOrder(builder.layout()) : []) {
+    if (block.source.kind !== 'sheet') continue;
+    const sheet = block.source.sheet;
+    const raw = rawPreviews.get(sheet);
+    for (const f of raw ? filtersOn(raw, filtersFor(block)) : filtersFor(block)) {
+      const text = describeFilter(f);
+      const at = text.indexOf(': ');
+      const had = out.get(text);
+      if (had) {
+        if (!had.sheets.includes(sheet)) had.sheets.push(sheet);
+      } else out.set(text, { field: text.slice(0, at), fieldId: `pixelprint:${f.field}`, kind: 'report', description: `${text.slice(at + 2)} (report filter)`, isAll: false, sheets: [sheet] });
+    }
+  }
+  return [...out.values()];
 }
 
 function pdfOptions(): PdfOptions {
@@ -1411,8 +1704,8 @@ async function loadTemplate(): Promise<void> {
  * Compatibility check (Q6): line the saved template up with the dashboard as it is now.
  * Runs on load and before every export (the workbook may have been edited meanwhile).
  */
-async function checkTemplate(when: 'load' | 'export'): Promise<CompatReport> {
-  const { template: reconciled, report } = reconcile(savedTemplate(), await readInventory(dashboard!));
+async function checkTemplate(when: 'load' | 'export', known?: Inventory): Promise<CompatReport> {
+  const { template: reconciled, report } = reconcile(savedTemplate(), known ?? (await readInventory(dashboard!)));
   const sheetsChanged = JSON.stringify(reconciled.sheets.map((s) => s.name)) !== JSON.stringify(template?.sheets.map((s) => s.name));
   template = reconciled;
   if (when === 'export' && sheetsChanged) applyTemplateToPanel();
@@ -1509,6 +1802,8 @@ async function openConfigure(): Promise<void> {
     chartSamples,
     specs,
     context: { filters, parameters: params.values, tableauVersion: tableau.extensions.environment.tableauVersion },
+    // a report open in the builder: its pages, branding and visuals' settings are edited there
+    ...(builder ? { only: ['fields' as const] } : {}),
   };
   setStatus('Ready', 'ok');
 
@@ -1553,4 +1848,5 @@ async function openConfigure(): Promise<void> {
 }
 
 void lastCompat;
-void start();
+// whatever happens (no Tableau, an error), the loading screen goes
+void start().finally(booted);

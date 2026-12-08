@@ -143,3 +143,6 @@
 .pe-switch input:checked ~ b { color: var(--ok); }
 .pe-sched.off .pe-saved-icon { background: #eef2f7; color: var(--muted); }
 .pe-sched.off h3 { color: var(--muted); }
+
+/* the report just finished in the builder */
+.pe-saved.just { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.18); }

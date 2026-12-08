@@ -7,7 +7,7 @@ import './entry.css';
 
 import { esc, logo, svg, type IconName } from './kit';
 import { renderSaved, renderSchedules, type ScreenContext } from './screens';
-import { ORIENTATIONS, PAGE_SIZES, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
+import { listReports, ORIENTATIONS, PAGE_SIZES, sameName, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
 
 const KEY = 'pixelprint.signedIn'; // this browser session only (UI convenience)
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -126,8 +126,18 @@ function signOutHere(): void {
   else renderLanding();
 }
 
-function showSaved(): void {
+/** From the report builder: Saved reports (this report highlighted) or the Schedule form for it. */
+export function openWindowScreen(screen: 'saved' | 'schedule', reportId?: string): void {
+  if (!root) return;
+  root.hidden = false;
+  document.documentElement.classList.add('pe-open');
+  if (screen === 'saved') showSaved(reportId);
+  else showSchedules(reportId ? ({ id: reportId } as SavedReport) : undefined);
+}
+
+function showSaved(highlight?: string): void {
   renderSaved(screenContext(), {
+    highlight,
     onOpen: (report: SavedReport) => openPanelNow(report),
     onSchedule: (report) => showSchedules(report),
     onCreate: () => {
@@ -195,10 +205,46 @@ function askReportName(back?: ReportSetup): void {
   }
   let typed = !!back?.name;
   if (back?.name) input.value = back.name;
+  const next = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  // names of the saved reports: one report per name (the helper checks too)
+  let taken = new Set<string>();
+  const isTaken = (name: string) => !!sameName(name) && taken.has(sameName(name));
+  const freeName = (base: string) => {
+    if (!isTaken(base)) return base;
+    for (let i = 2; ; i++) if (!isTaken(`${base}_${i}`)) return `${base}_${i}`;
+  };
+  /** The warning under the name, and Next off, while the name is used already. */
+  const checkName = () => {
+    const dup = isTaken(input.value);
+    input.classList.toggle('bad', dup);
+    if (dup) {
+      error.textContent = `A report called “${input.value.trim()}” already exists. Choose another name, or open that one from Saved reports.`;
+      error.hidden = false;
+      error.dataset.kind = 'taken';
+    } else if (error.dataset.kind === 'taken') {
+      error.hidden = true;
+      error.dataset.kind = '';
+    }
+    next.disabled = dup;
+    return dup;
+  };
+  let suggestedName: string | undefined;
+  void listReports()
+    .then(({ reports }) => {
+      taken = new Set(reports.filter((r) => r.id !== back?.id).map((r) => sameName(r.name)));
+      // a suggestion that's taken: the next free one
+      if (suggestedName && !typed && input.isConnected && input.value === suggestedName) {
+        input.value = freeName(suggestedName);
+        input.select();
+      }
+      checkName();
+    })
+    .catch(() => undefined); // the helper isn't running: no check here (nothing is saved either)
   input.addEventListener('input', () => {
     typed = true;
     input.classList.remove('bad');
-    error.hidden = true;
+    if (error.dataset.kind !== 'taken') error.hidden = true;
+    checkName();
   });
   input.focus();
   const hint = modal.querySelector<HTMLElement>('#pe-name-hint')!;
@@ -208,10 +254,12 @@ function askReportName(back?: ReportSetup): void {
       .then((suggested) => {
         input.placeholder = 'e.g. Sales_Overview_pixel_perfect';
         if (!suggested || typed || !input.isConnected) return;
-        input.value = suggested.name;
+        suggestedName = freeName(suggested.name);
+        input.value = suggestedName;
         input.select();
         hint.textContent = suggested.from === 'workbook' ? "Suggested from the Tableau workbook's name." : "Suggested from the dashboard's name: the workbook's name comes from Tableau Desktop through the PixelPrint helper, which didn't answer.";
         hint.hidden = false;
+        checkName();
       });
   const close = () => {
     modal.remove();
@@ -221,10 +269,13 @@ function askReportName(back?: ReportSetup): void {
   document.addEventListener('keydown', onKey);
   modal.addEventListener('click', (e) => e.target === modal && close());
   modal.querySelector('[data-cancel]')!.addEventListener('click', close);
-  const next = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = input.value.replace(/\s+/g, ' ').trim();
+    if (checkName()) {
+      input.focus();
+      return;
+    }
     if (!name) {
       input.classList.add('bad');
       error.textContent = 'Give the report a name.';
@@ -250,6 +301,8 @@ function askReportName(back?: ReportSetup): void {
       error.hidden = false;
       next.disabled = false;
       next.innerHTML = `Next: build report ${svg('arrow')}`;
+      input.classList.add('bad');
+      input.focus();
     }
   });
 }

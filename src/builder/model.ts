@@ -46,7 +46,14 @@ export const inside = (c: Cell): boolean => c.col >= 0 && c.row >= 0 && c.span >
 
 /** Whether a box fits on the page: inside the grid and over no other block (`ignore`: the block being moved). */
 export function fits(page: LayoutPage, c: Cell, ignore?: string): boolean {
-  return inside(c) && !page.blocks.some((b) => b.id !== ignore && overlaps(b, c));
+  const held = heldBy(page);
+  return inside(c) && !page.blocks.some((b) => b.id !== ignore && overlaps(b, c)) && !(held && overlaps(held, c));
+}
+
+/** On a page a table continues on: the table's column, top to bottom (kept free for its rows). */
+export function heldBy(page: LayoutPage): Cell | undefined {
+  const c = page.continues;
+  return c ? { col: c.col, span: c.span, row: 0, rows: GRID_ROWS } : undefined;
 }
 
 /** The free spot nearest to (col, row) for a span × rows box, or undefined when the page is full. */
@@ -130,9 +137,13 @@ export function autoLayout(sheets: string[], dashboardPicture: boolean, showOf: 
 export function cleanLayout(raw: unknown): ReportLayout | undefined {
   const pages = (raw as ReportLayout | undefined)?.pages;
   if (!Array.isArray(pages)) return undefined;
+  const isObject = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
   const out: ReportLayout = {
     pages: pages.map((p) => ({
       id: typeof p?.id === 'string' ? p.id : newId(),
+      ...(p?.continues && typeof p.continues.block === 'string'
+        ? { continues: { block: p.continues.block, part: Math.max(1, clamp(p.continues.part, 1, 9999)), col: clamp(p.continues.col, 0, GRID_COLS - 1), span: clamp(p.continues.span, 1, GRID_COLS) } }
+        : {}),
       blocks: (Array.isArray(p?.blocks) ? p.blocks : [])
         .filter((b) => b && (b.source?.kind === 'dashboard' || b.source?.kind === 'text' || (b.source?.kind === 'sheet' && typeof b.source.sheet === 'string')))
         .map((b) => ({
@@ -145,6 +156,9 @@ export function cleanLayout(raw: unknown): ReportLayout | undefined {
           row: clamp(b.row, 0, GRID_ROWS - 1),
           rows: clamp(b.rows, 1, GRID_ROWS),
           ...(typeof b.title === 'string' && b.title ? { title: b.title } : {}),
+          // the visual's own settings and filters (made in the builder's right panel)
+          ...(isObject(b.setting) ? { setting: b.setting } : {}),
+          ...(Array.isArray(b.filters) ? { filters: b.filters } : {}),
         }))
         .filter(inside),
     })),

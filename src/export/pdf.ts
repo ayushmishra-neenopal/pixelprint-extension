@@ -11,7 +11,8 @@ import { themeOf, type ReportTheme } from '../report/theme';
 import type { SheetChart } from '../charts/model';
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import type { Cell, SheetData } from '../tableau/sheets';
-import { fitText, type PlacedItem, type PlacedPlan } from './placed';
+import { fitText, placedContents, type PlacedItem, type PlacedPlan } from './placed';
+import { gridWidths, type GridLine, type TableGrid } from './placedTable';
 
 export interface PdfOptions {
   pageSize: 'A4' | 'LETTER' | 'LEGAL';
@@ -79,7 +80,8 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
       th: theme.headerFill ? { bold: true, color: contrastText(brand), fillColor: brand } : { bold: true, color: ink },
     },
     // 5d: faint diagonal text on every page (cover included), in the brand colour
-    ...(ctx.watermark ? { watermark: { text: ctx.watermark, color: brand, opacity: 0.07, bold: true } } : {}),
+    // the report builder lays its own watermark picture on top of each page (placedContent)
+    ...(ctx.watermark && !(placed && ctx.watermarkImage) ? { watermark: { text: ctx.watermark, color: brand, opacity: 0.07, bold: true } } : {}),
     // 5d: a group's contents/bookmark marker must stay on the page where its table starts
     pageBreakBefore: (node: { pixelprintAnchor?: string }, following: Array<{ id?: string }>) =>
       !!node.pixelprintAnchor && !following.some((f) => f.id === node.pixelprintAnchor),
@@ -108,7 +110,11 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
       };
     },
     content: placed
-      ? [...(cover ? coverPage(ctx, generated, usableWidth) : []), ...placedContent(ctx, placed, ink, theme.headerFill ? brand : undefined)]
+      ? [
+          ...(cover ? withWatermark(coverPage(ctx, generated, usableWidth), ctx, placed, true) : []),
+          ...(ctx.contents ? withWatermark(placedContentsPage(placed, ink, 1 + (cover ? 1 : 0) + 1, ctx.contentsGroups ?? true), ctx, placed, true) : []),
+          ...placedContent(ctx, placed, ink, theme.headerFill ? brand : undefined),
+        ]
       : [
           ...(cover ? coverPage(ctx, generated, usableWidth) : []),
           ...(ctx.contents ? [contentsPage(ink)] : []),
@@ -132,18 +138,44 @@ function placedContent(ctx: ReportContext, plan: PlacedPlan, ink: string, header
     for (const item of page.items) {
       out.push({ absolutePosition: { x: item.box.x, y: item.box.y }, columns: [{ width: item.box.width, stack: placedBlock(ctx, item, ink, headerFill) }] });
     }
+    // last on the page, so on top of the tables and charts
+    out.push(...watermarkNode(ctx, plan));
   });
   return out;
+}
+
+/** The watermark picture over the whole page (nothing when there is none). */
+function watermarkNode(ctx: ReportContext, plan: PlacedPlan): unknown[] {
+  return ctx.watermarkImage ? [{ image: ctx.watermarkImage, absolutePosition: { x: 0, y: 0 }, width: plan.geometry.width, height: plan.geometry.height }] : [];
+}
+
+/** A cover or contents page's nodes with the watermark on top (before its page break), unless it skips those. */
+function withWatermark(nodes: unknown[], ctx: ReportContext, plan: PlacedPlan, front: boolean): unknown[] {
+  if (!ctx.watermarkImage || (front && ctx.watermarkSkipFront)) return nodes;
+  const last = nodes[nodes.length - 1] as Record<string, unknown>;
+  // the page break goes after the watermark, so it lands on this page
+  if (last && last.pageBreak === 'after') return [...nodes.slice(0, -1), { ...last, pageBreak: undefined }, ...watermarkNode(ctx, plan), { text: '', pageBreak: 'after' }];
+  return [...nodes, ...watermarkNode(ctx, plan)];
+}
+
+/** The report builder's contents page: every visual's heading and its page. */
+function placedContentsPage(plan: PlacedPlan, ink: string, first: number, groups: boolean): unknown[] {
+  const entries = placedContents(plan, first, groups);
+  return [
+    { text: 'Contents', fontSize: 16, bold: true, color: ink, margin: [0, 0, 0, 12] },
+    {
+      table: { widths: ['*', 'auto'], body: entries.length ? entries.map((e) => [{ text: e.title, ...(e.group ? { margin: [14, 0, 0, 0], fontSize: 8.5, color: MUTED } : {}) }, { text: String(e.page), alignment: 'right', color: MUTED }]) : [[{ text: 'No visuals yet', color: MUTED }, '']] },
+      layout: { hLineWidth: () => 0, vLineWidth: () => 0, paddingTop: () => 3, paddingBottom: () => 3 },
+    },
+    { text: '', pageBreak: 'after' },
+  ];
 }
 
 function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string, headerFill: string | undefined): unknown[] {
   if (item.kind === 'text') return textPdf(item.text!);
   const w = item.box.width;
   const h = item.box.height - 15; // under the heading (HEAD_PT)
-  const rows =
-    item.kind === 'table' && item.rowsTotal && (item.continued || item.data.rows.length < item.rowsTotal)
-      ? `rows ${(item.rowsFrom ?? 0) + 1}–${(item.rowsFrom ?? 0) + item.data.rows.length} of ${item.rowsTotal.toLocaleString(REPORT_LOCALE)}`
-      : '';
+  const rows = item.kind === 'table' ? (item.rowsText ?? '') : '';
   const head = {
     columns: [
       { text: item.continued ? `${item.title} (continued)` : item.title, fontSize: 9, bold: true, color: ink, noWrap: true, width: '*' },
@@ -152,7 +184,7 @@ function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string, headerFi
     margin: [0, 0, 0, 3.5],
   };
   if (item.kind === 'note') return [head, { text: item.note ?? '', style: 'meta', italics: true }];
-  if (item.kind === 'table') return [head, placedTable(ctx, styleNumbers(item.data, ctx), w, headerFill)];
+  if (item.kind === 'table') return [head, placedGridPdf(ctx, item.grid!, item.lineFrom ?? 0, item.lineTo ?? item.grid!.lines.length, w, headerFill)];
   const chart = item.data.chart!;
   if (chart.model && chart.svg) return [head, { svg: chart.svg, fit: [w, h], options: { warningCallback: svgWarning } }];
   if (!chart.model && chart.picture) {
@@ -187,40 +219,78 @@ function textPdf(t: NonNullable<PlacedItem['text']>): unknown[] {
   return out;
 }
 
-/** A placed table: one line per row (it must fit its box), the report's number style and colour rules. */
-function placedTable(ctx: ReportContext, data: SheetData, width: number, headerFill: string | undefined): unknown {
-  const headers = data.columns.map((c) => c.label ?? cleanColumnName(c.name));
+/**
+ * A placed table's lines on this page: the column header (not for a Form), group bands, rows,
+ * group and grand totals, or a Form's record headings and label/value pairs. Table style,
+ * number style, rules and colour scales as the report sets them. One line per row: it fits its box.
+ */
+function placedGridPdf(ctx: ReportContext, grid: TableGrid, from: number, to: number, width: number, headerFill: string | undefined): unknown {
   const fontSize = 7.5;
-  const negativeRed = !!ctx.negativeRed;
-  const widths = columnWidths(headers, data, width, fontSize);
-  // headers wrap (two lines are kept for them); a value too long for its column ends with "…"
-  const head = headers.map((text, i) => ({ text, bold: true, alignment: data.rows.some((r) => typeof r[i]?.value === 'number') ? 'right' : 'left', ...(headerFill ? { fillColor: headerFill, color: contrastText(headerFill) } : {}) }));
-  const body = data.rows.map((r) => {
-    const rs = rowStyle(data.columns, r);
-    return r.map((cell, i) => {
-      const s = cellStyle(data.columns[i], cell, rs, negativeRed);
-      return {
-        text: fitText(cell?.text ?? '', widths[i], fontSize),
-        noWrap: true,
-        alignment: typeof cell?.value === 'number' ? 'right' : 'left',
-        ...(s?.color ? { color: s.color } : {}),
-        ...(s?.fill ? { fillColor: s.fill } : {}),
-        ...(s?.bold ? { bold: true } : {}),
-      };
-    });
-  });
+  const theme = themeOf(ctx.theme);
+  const brand = ctx.brandColor;
+  const widths = gridWidths(grid, width - grid.weights.length * 6.5, 14);
+  const cols = grid.weights.length;
+  const span = (cell: Record<string, unknown>) => [{ ...cell, colSpan: cols }, ...Array.from({ length: cols - 1 }, () => ({}))];
+  const lines = grid.lines.slice(from, to);
+  const body: unknown[][] = [];
+  const kinds: Array<GridLine['kind'] | 'head' | 'total' | 'grand'> = [];
+  if (grid.headers) {
+    body.push(
+      grid.headers.map((text, i) => ({
+        text,
+        bold: true,
+        alignment: grid.numeric[i] ? 'right' : 'left',
+        ...(headerFill ? { fillColor: headerFill, color: contrastText(headerFill) } : { color: brandTextColor(brand) }),
+      })),
+    );
+    kinds.push('head');
+  }
+  for (const l of lines) {
+    if (l.kind === 'band') {
+      body.push(span({ text: l.text, bold: true, ...(theme.bandFill ? { fillColor: tint(brand, 0.88), color: brandTextColor(brand) } : { color: brandTextColor(brand) }) }));
+      kinds.push('band');
+    } else if (l.kind === 'title') {
+      body.push(span({ text: l.text, bold: true, fontSize: 8.5, color: l.style?.color ?? brandTextColor(brand), fillColor: l.style?.fill ?? tint(brand, 0.93) }));
+      kinds.push('title');
+    } else {
+      const total = l.role === 'total' || l.role === 'grand';
+      body.push(
+        l.cells.map((c, i) => ({
+          text: fitText(c.text, widths[i], fontSize),
+          noWrap: true,
+          alignment: c.align,
+          ...(c.label ? { color: MUTED } : {}),
+          ...(c.style?.color ? { color: c.style.color } : {}),
+          ...(c.style?.fill ? { fillColor: c.style.fill } : l.stripe && theme.zebra ? { fillColor: ZEBRA } : {}),
+          ...(c.style?.bold || total ? { bold: true } : {}),
+          ...(c.doubleUnderline ? { decoration: 'underline', decorationStyle: 'double' } : {}),
+        })),
+      );
+      kinds.push(l.role === 'total' ? 'total' : l.role === 'grand' ? 'grand' : 'cells');
+    }
+  }
+  if (!body.length) body.push(span({ text: '' }));
   return {
-    table: { headerRows: 1, widths, body: [head, ...body] },
+    table: { headerRows: grid.headers ? 1 : 0, widths, body },
     fontSize,
     layout: {
-      hLineWidth: (i: number) => (i === 1 ? 0.8 : 0.4),
+      // a line under the header; above totals; under each row as the table style says
+      hLineWidth: (i: number) => {
+        const below = kinds[i];
+        if (i === 0) return 0;
+        if (kinds[i - 1] === 'head') return 0.8;
+        if (below === 'total' || below === 'grand') return 0.6;
+        if (below === 'band') return theme.bandFill ? 0 : 0.6;
+        return theme.rowLines === 'none' || grid.form ? 0 : 0.4;
+      },
       vLineWidth: () => 0,
-      hLineColor: () => LINE,
+      hLineColor: (i: number) => (kinds[i - 1] === 'head' && !headerFill ? brand : kinds[i] === 'band' ? brand : theme.rowLines === 'light' ? '#ECEFF3' : LINE),
       paddingTop: () => 2.2,
       paddingBottom: () => 2.2,
     },
   };
 }
+
 
 /** 5d: logo, title, subtitle, note and date on a page of its own. */
 function coverPage(ctx: ReportContext, generated: string, usableWidth: number): unknown[] {
@@ -531,7 +601,7 @@ function dataTables(data: SheetData, usableWidth: number, ctx: ReportContext, sh
       alignment: numeric[i] ? 'right' : 'left',
       noWrap: numeric[i],
       // totals take the column's cell rules and red negatives, never row rules
-      ...(i === labelCol ? {} : look(cellStyle(g.columns[i], cell, undefined, negativeRed))),
+      ...(i === labelCol ? {} : look(cellStyle(g.columns[i], cell, undefined, negativeRed, { scale: false }))),
       ...(final && ctx.accountingTotals && i !== labelCol && cell?.text ? doubleUnderline : {}),
     }));
 

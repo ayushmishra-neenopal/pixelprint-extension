@@ -6,6 +6,10 @@ import { errorText, log } from '../log';
 import { cleanColumnName } from '../report/columns';
 import { cellStyle, rowStyle } from '../report/conditional';
 import type { SheetData } from '../tableau/sheets';
+import type { TableGrid } from '../export/placedTable';
+import { themeOf } from '../report/theme';
+import type { ReportThemeId } from '../report/theme';
+import { brandTextColor, contrastText } from '../report/template';
 
 /**
  * 5c: the sheet's chart in the panel, drawn at the panel's width with the same model as the
@@ -89,3 +93,76 @@ export function tablePreview(data: SheetData, negativeRed = false): HTMLElement 
   return wrap;
 }
 
+
+/** A colour lightened toward white (0 = as is, 1 = white). */
+function tintCss(color: string, amount: number): string {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  if (!m) return '#F5F7FA';
+  return '#' + m.slice(1).map((x) => Math.round(parseInt(x, 16) + (255 - parseInt(x, 16)) * amount).toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * A placed table's lines `from`..`to`, as the exports draw them: the column header (not for a
+ * Form), group bands, rows, group and grand totals, or a Form's records, in the report's table style.
+ */
+export function gridPreview(grid: TableGrid, from: number, to: number, look: { brand: string; theme?: ReportThemeId }): HTMLElement {
+  const theme = themeOf(look.theme);
+  const ink = brandTextColor(look.brand);
+  const wrap = document.createElement('div');
+  wrap.className = 'table-wrap';
+  const table = document.createElement('table');
+  table.className = `preview pgrid${grid.form ? ' form' : ''}${theme.rowLines === 'none' || grid.form ? ' no-lines' : theme.rowLines === 'light' ? ' light-lines' : ''}`;
+  const sum = grid.weights.reduce((a, b) => a + b, 0) || 1;
+  const colgroup = document.createElement('colgroup');
+  for (const w of grid.weights) {
+    const c = document.createElement('col');
+    c.style.width = `${(w / sum) * 100}%`;
+    colgroup.appendChild(c);
+  }
+  table.appendChild(colgroup);
+  if (grid.headers) {
+    const tr = table.createTHead().insertRow();
+    grid.headers.forEach((h, i) => {
+      const th = document.createElement('th');
+      th.textContent = h;
+      if (grid.numeric[i]) th.className = 'num';
+      if (theme.headerFill) {
+        th.style.background = look.brand;
+        th.style.color = contrastText(look.brand);
+      } else {
+        th.style.color = ink;
+        th.style.borderBottom = `1px solid ${look.brand}`;
+      }
+      tr.appendChild(th);
+    });
+  }
+  const tbody = table.createTBody();
+  for (const l of grid.lines.slice(from, to)) {
+    const tr = tbody.insertRow();
+    if (l.kind === 'band' || l.kind === 'title') {
+      const td = tr.insertCell();
+      td.colSpan = grid.weights.length;
+      td.textContent = l.text;
+      tr.className = l.kind;
+      td.style.color = l.kind === 'title' && l.style?.color ? l.style.color : ink;
+      if (l.kind === 'title') td.style.background = l.style?.fill ?? tintCss(look.brand, 0.93);
+      else if (theme.bandFill) td.style.background = tintCss(look.brand, 0.88);
+      else td.style.borderBottom = `1px solid ${look.brand}`;
+      continue;
+    }
+    tr.className = l.role === 'total' || l.role === 'grand' ? 'total' : l.stripe && theme.zebra ? 'stripe' : '';
+    for (const c of l.cells) {
+      const td = tr.insertCell();
+      td.textContent = c.text;
+      td.title = c.text;
+      if (c.align === 'right') td.className = 'num';
+      if (c.label) td.classList.add('label');
+      if (c.style?.color) td.style.color = c.style.color;
+      if (c.style?.fill) td.style.background = c.style.fill;
+      if (c.style?.bold) td.style.fontWeight = '600';
+      if (c.doubleUnderline) td.classList.add('dbl');
+    }
+  }
+  wrap.appendChild(table);
+  return wrap;
+}

@@ -15,6 +15,7 @@ import { preparePictures, withChartImageFallback, type ChartImages, type ChartPn
 import type { ChartPicture } from '../charts/model';
 import type { CrossTable } from '../charts/crossTable';
 import { placedCharts, type PlacedItem, type PlacedPlan } from './placed';
+import { tableGrid, type TableGrid } from './placedTable';
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -523,7 +524,8 @@ async function buildWorkbookPlacedOnce(ctx: ReportContext, plan: PlacedPlan, ima
   wb.subject = ctx.filters.filter((f) => !f.isAll).map((f) => `${f.field}: ${f.description}`).join(' | ') || 'No filters';
   const logo = ctx.logo ? await placeLogo(wb, ctx.logo) : undefined;
   const used = new Set<string>();
-  const coverWs = ctx.coverPage ? wb.addWorksheet(tabName('Cover', used)) : undefined;
+  // the Cover tab carries the cover and the contents (a link to each page tab)
+  const coverWs = ctx.coverPage || ctx.contents ? wb.addWorksheet(tabName('Cover', used)) : undefined;
   const ink = argb(brandTextColor(ctx.brandColor));
   const g = plan.geometry;
   const px = (pt: number) => Math.round((pt * 96) / 72);
@@ -574,7 +576,7 @@ async function buildWorkbookPlacedOnce(ctx: ReportContext, plan: PlacedPlan, ima
     }
     ws.pageSetup = {
       orientation: g.landscape ? 'landscape' : 'portrait',
-      paperSize: 9,
+      paperSize: paperOf(g),
       fitToPage: true,
       fitToWidth: 1,
       fitToHeight: 0,
@@ -623,7 +625,7 @@ function placedXlsxItem(
     ws.getCell(area.row + 1, area.col + 1).font = { italic: true, size: 9, color: { argb: MUTED } };
     return reach(1);
   }
-  if (it.kind === 'table') return reach(placedXlsxTable(ws, ctx, it.full ?? it.data, area.row + 1, area.col + 1) + 1);
+  if (it.kind === 'table') return reach(placedXlsxTable(ws, ctx, it.full ?? it.data, it.grid ?? tableGrid(it.full ?? it.data, ctx), area.row + 1, area.col + 1) + 1);
   const chart = it.data.chart!;
   if (!chart.model && chart.table) return reach(placedXlsxCross(ws, chart.table, area.row + 1, area.col + 1) + 1);
   const rows = Math.ceil(area.height / ROW_PX);
@@ -726,45 +728,102 @@ function placedXlsxText(ws: Worksheet, t: NonNullable<PlacedItem['text']>, row: 
   cell.alignment = { wrapText: true, vertical: 'top', horizontal: t.paragraphs[0]?.align ?? 'left' };
 }
 
-/** A placed table from (row, col), 1-based: the header and every row, with the report's formats and colour rules. Returns its rows. */
-function placedXlsxTable(ws: Worksheet, ctx: ReportContext, data: SheetData, row: number, col: number): number {
+/**
+ * A placed table from (row, col), 1-based, all of it: the header, group bands, every row, group
+ * and grand totals (or a Form's records), with the report's number formats, rules and colour
+ * scales (Excel's own, over the data rows). Returns how many rows it takes.
+ */
+function placedXlsxTable(ws: Worksheet, ctx: ReportContext, data: SheetData, grid: TableGrid, row: number, col: number): number {
   const brand = argb(ctx.brandColor);
   const theme = themeOf(ctx.theme);
-  const formats: ColumnFormat[] = data.columns.map((c, i) => {
+  const cols = grid.weights.length;
+  const ink = argb(brandTextColor(ctx.brandColor));
+  // the table's columns (a grouping column becomes the bands) and their Excel formats
+  const g = grid.form ? undefined : groupSheet(data);
+  const columns = g?.columns ?? [];
+  const all = g ? g.groups.flatMap((x) => x.rows) : [];
+  const formats: ColumnFormat[] = columns.map((c, i) => {
     const override = c.preset && c.preset !== 'auto' ? presetExcelFormat(c.preset, c.symbol ?? '$') : undefined;
     const fmt: ColumnFormat = override
       ? { kind: presetKind(c.preset!) === 'date' ? 'date' : 'number', excelFormat: override }
-      : inferColumnFormat(c.dataType, data.rows.map((r) => r[i]));
+      : inferColumnFormat(c.dataType, all.map((r) => r[i]));
     if (fmt.kind !== 'number' || !fmt.excelFormat) return fmt;
     const negatives = withNegativeStyle(fmt.excelFormat, ctx.negatives);
     return { ...fmt, excelFormat: ctx.zeroDash ? withZeroDash(negatives) : negatives };
   });
-  data.columns.forEach((c, i) => {
-    const cell = ws.getCell(row, col + i);
-    cell.value = c.label ?? cleanColumnName(c.name);
-    cell.alignment = { wrapText: true, vertical: 'bottom', horizontal: formats[i].kind === 'number' ? 'right' : 'left' };
-    if (theme.headerFill) {
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
-      cell.font = { bold: true, color: { argb: argb(contrastText(ctx.brandColor)) } };
+  let r = row;
+  if (grid.headers) {
+    grid.headers.forEach((h, i) => {
+      const cell = ws.getCell(r, col + i);
+      cell.value = h;
+      cell.alignment = { wrapText: true, vertical: 'bottom', horizontal: grid.numeric[i] ? 'right' : 'left' };
+      if (theme.headerFill) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
+        cell.font = { bold: true, color: { argb: argb(contrastText(ctx.brandColor)) } };
+      } else {
+        cell.font = { bold: true, color: { argb: ink } };
+        cell.border = { bottom: { style: 'medium', color: { argb: brand } } };
+      }
+    });
+    r++;
+  }
+  // runs of data rows (for the colour scales: never over bands or totals)
+  const runs: Array<{ from: number; to: number }> = [];
+  for (const l of grid.lines) {
+    if (l.kind === 'band' || l.kind === 'title') {
+      const band = l.kind === 'band';
+      if (cols > 1) ws.mergeCells(r, col, r, col + cols - 1);
+      const cell = ws.getCell(r, col);
+      cell.value = l.text;
+      cell.font = { bold: true, color: { argb: !band && l.style?.color ? argb(l.style.color) : ink } };
+      const fill = band ? (theme.bandFill ? tintArgb(ctx.brandColor, 0.88) : undefined) : l.style?.fill ? argb(l.style.fill) : tintArgb(ctx.brandColor, 0.93);
+      if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+      if (band && !theme.bandFill) cell.border = { bottom: { style: 'thin', color: { argb: brand } } };
     } else {
-      cell.font = { bold: true, color: { argb: argb(brandTextColor(ctx.brandColor)) } };
-      cell.border = { bottom: { style: 'medium', color: { argb: brand } } };
+      const total = l.role === 'total' || l.role === 'grand';
+      if (l.role === 'row') {
+        const last = runs[runs.length - 1];
+        if (last && last.to === r - 1) last.to = r;
+        else runs.push({ from: r, to: r });
+      }
+      l.cells.forEach((c, i) => {
+        const cell = ws.getCell(r, col + i);
+        const fmt = formats[i];
+        const numeric = fmt && (typeof c.value === 'number' || c.value instanceof Date);
+        cell.value = fmt && !grid.form && c.text && !(total && i === 0 && typeof c.value !== 'number') ? excelValue(numeric ? c.value : c.text, c.text, numeric ? fmt : { kind: 'text' } as ColumnFormat) : c.text;
+        if (numeric && fmt.excelFormat) cell.numFmt = fmt.excelFormat;
+        cell.alignment = { horizontal: c.align, vertical: 'top', ...(grid.form && !c.label ? { wrapText: true } : {}) };
+        const color = c.style?.color ? argb(c.style.color) : c.label ? MUTED : undefined;
+        const bold = !!c.style?.bold || total;
+        if (color || bold || c.doubleUnderline) cell.font = { ...(color ? { color: { argb: color } } : {}), ...(bold ? { bold: true } : {}), ...(c.doubleUnderline ? { underline: 'double' as const } : {}) };
+        const fill = c.style?.fill ? argb(c.style.fill) : l.stripe && theme.zebra ? 'FFF5F7FA' : undefined;
+        if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+        if (total) cell.border = { top: { style: 'thin', color: { argb: LINE } } };
+        else if (!grid.form && theme.rowLines !== 'none') cell.border = { bottom: { style: 'hair', color: { argb: LINE } } };
+      });
     }
-  });
-  data.rows.forEach((r, ri) => {
-    const rs = rowStyle(data.columns, r);
-    r.forEach((c, i) => {
-      const cell = ws.getCell(row + 1 + ri, col + i);
-      cell.value = excelValue(c?.value ?? null, c?.text ?? '', formats[i]);
-      if (formats[i].excelFormat) cell.numFmt = formats[i].excelFormat!;
-      if (formats[i].kind === 'number') cell.alignment = { horizontal: 'right' };
-      cell.border = { bottom: { style: 'hair', color: { argb: LINE } } };
-      const st = cellStyle(data.columns[i], c, rs, !!ctx.negativeRed);
-      if (st?.fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(st.fill) } };
-      if (st?.color || st?.bold) cell.font = { ...(st.color ? { color: { argb: argb(st.color) } } : {}), ...(st.bold ? { bold: true } : {}) };
+    r++;
+  }
+  // background colour scales: Excel's own, so they follow the numbers if they're edited
+  columns.forEach((c, i) => {
+    const sc = c.scale;
+    if (!sc || sc.target === 'text' || !runs.length) return;
+    const letter = ws.getColumn(col + i).letter;
+    const point = (typed: boolean, v: number | undefined, auto: 'min' | 'max' | 'percent') =>
+      typed && v !== undefined ? { type: 'num' as const, value: v } : auto === 'percent' ? { type: 'percent' as const, value: 50 } : { type: auto };
+    const cfvo = sc.colors.length === 3 ? [point(sc.typed.min, sc.lo, 'min'), point(sc.typed.mid, sc.mid, 'percent'), point(sc.typed.max, sc.hi, 'max')] : [point(sc.typed.min, sc.lo, 'min'), point(sc.typed.max, sc.hi, 'max')];
+    ws.addConditionalFormatting({
+      ref: runs.map((x) => `${letter}${x.from}:${letter}${x.to}`).join(' '),
+      rules: [{ type: 'colorScale', priority: 1, cfvo, color: sc.colors.map((h) => ({ argb: argb(h) })) } as never],
     });
   });
-  return data.rows.length + 1;
+  return r - row;
+}
+
+/** Excel's paper size for the report's page: A4 (9), Letter (1) or Legal (5). */
+function paperOf(g: { width: number; height: number }): number {
+  const long = Math.max(g.width, g.height);
+  return long > 950 ? 5 : long < 820 ? 1 : 9;
 }
 
 /** A Tableau text or highlight table from (row, col), 1-based. Returns its rows. */
@@ -1035,7 +1094,7 @@ function addSheetTab(ws: Worksheet, ctx: ReportContext, data: SheetData, logo?: 
     row.font = { bold: true };
     row.eachCell({ includeEmpty: true }, (c, col) => {
       // totals take the column's cell rules and red negatives (5b), never row rules
-      const s = col - 1 === labelCol ? undefined : cellStyle(g.columns[col - 1], cells[col - 1], undefined, negativeRed);
+      const s = col - 1 === labelCol ? undefined : cellStyle(g.columns[col - 1], cells[col - 1], undefined, negativeRed, { scale: false });
       if (s?.fill || theme.headerFill) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: s?.fill ? argb(s.fill) : tintArgb(ctx.brandColor, 0.93) } };
       if (s?.color) c.font = { bold: true, color: { argb: argb(s.color) } };
       c.border = { top: { style: 'thin', color: { argb: brand } } };

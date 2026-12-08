@@ -1,6 +1,6 @@
 import type { Column, DataTable, DataValue, GetSummaryDataOptions, Worksheet } from '@tableau/extensions-api-types';
 import type { SheetChart } from '../charts/model';
-import type { CondRule } from '../report/conditional';
+import type { CondRule, ResolvedScale } from '../report/conditional';
 import type { FormatPreset } from '../report/formats';
 import { isLongMeasures, pivotMeasures } from '../report/pivot';
 
@@ -15,6 +15,7 @@ export interface SheetColumn {
   group?: boolean; // 5a: the grouping column (template)
   total?: 'sum' | 'avg' | 'min' | 'max' | 'count'; // 5a: subtotal kind (template)
   rules?: CondRule[]; // 5b: conditional formatting (template)
+  scale?: ResolvedScale; // colour scale, worked out over the column's numbers
   recordTitle?: boolean; // 5f: record heading column in a Form layout
 }
 

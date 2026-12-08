@@ -6,7 +6,8 @@ import { buildFormModel, buildSheetModel, formLines, shareWidths, type FormModel
 import { brandTextColor, contrastText } from '../report/template';
 import { themeOf } from '../report/theme';
 import type { SheetData } from '../tableau/sheets';
-import { fitText, HEAD_PT, HEADER_PT, placedCharts, ROW_PT, type Box, type PlacedItem, type PlacedPlan } from './placed';
+import { fitText, HEAD_PT, HEADER_PT, placedCharts, placedContents, ROW_PT, type Box, type PlacedItem, type PlacedPlan } from './placed';
+import { gridWidths } from './placedTable';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
 import { cellStyle, rowStyle } from '../report/conditional';
@@ -28,11 +29,21 @@ import type { PieData, ScatterData } from '../charts/shapes';
 
 export const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
-const W = 13.333;
-const H = 7.5;
+// the slide's size: wide (13.33 × 7.5 in) for the classic export; the report's page (A4, Letter or
+// Legal, portrait or landscape) for a report made in the builder
+let W = 13.333;
+let H = 7.5;
 const SIDE = 0.45;
 const BODY_TOP = 0.7;
-const BODY_BOTTOM = 6.95;
+let BODY_BOTTOM = 6.95;
+const WIDE = { w: 13.333, h: 7.5 };
+
+/** Slides of this size (inches) for the next deck. */
+function slideSize(size: { w: number; h: number }): void {
+  W = size.w;
+  H = size.h;
+  BODY_BOTTOM = H - 0.55;
+}
 const FONT = 'Calibri';
 const MUTED = '7B8794';
 const LINE = 'D9E2EC';
@@ -117,7 +128,11 @@ async function buildPptxOnce(ctx: ReportContext, sheets: SheetData[], images: Ch
 /** A new deck: wide slides, the PixelPrint slide master (logo, title, footer, slide number, watermark). */
 function newDeck(ctx: ReportContext, sheets: SheetData[]) {
   const pptx = new PptxGenJS();
-  pptx.layout = 'LAYOUT_WIDE';
+  if (W === WIDE.w && H === WIDE.h) pptx.layout = 'LAYOUT_WIDE';
+  else {
+    pptx.defineLayout({ name: 'PIXELPRINT_PAGE', width: W, height: H });
+    pptx.layout = 'PIXELPRINT_PAGE';
+  }
   pptx.title = ctx.title;
   pptx.subject = fingerprint(ctx, sheets.map((s) => ({ sheet: s.sheet, rows: s.rows.length })));
   pptx.author = 'PixelPrint';
@@ -130,7 +145,7 @@ function newDeck(ctx: ReportContext, sheets: SheetData[]) {
   const small = fitLogo(logo, 1.4, 0.3);
   const generated = formatGenerated(ctx);
   // faint diagonal text, like the PDF's; on the master (every slide) and on the cover
-  const watermarkOptions: PptxGenJS.TextPropsOptions = { x: 1.2, y: 2.3, w: W - 2.4, h: 2.4, fontSize: 110, bold: true, color: brand, transparency: 90, rotate: -24, align: 'center', valign: 'middle', fontFace: FONT };
+  const watermarkOptions: PptxGenJS.TextPropsOptions = { x: 0.6, y: H / 2 - 1.2, w: W - 1.2, h: 2.4, fontSize: Math.round(110 * Math.min(1, W / 13.333)), bold: true, color: brand, transparency: 90, rotate: -24, align: 'center', valign: 'middle', fontFace: FONT };
   const watermark = ctx.watermark ? [{ text: { text: ctx.watermark, options: watermarkOptions } }] : [];
 
   pptx.defineSlideMaster({
@@ -140,15 +155,15 @@ function newDeck(ctx: ReportContext, sheets: SheetData[]) {
       ...watermark,
       { rect: { x: 0, y: 0, w: W, h: 0.06, fill: { color: brand } } },
       { image: { x: SIDE, y: 0.16, w: small.width, h: small.height, data: logoData } },
-      { text: { text: ctx.title, options: { x: SIDE + small.width + 0.1, y: 0.12, w: 8, h: 0.38, fontSize: 11, bold: true, color: ink, fontFace: FONT, valign: 'middle' } } },
+      { text: { text: ctx.title, options: { x: SIDE + small.width + 0.1, y: 0.12, w: Math.min(8, W - 2 * SIDE - small.width - 0.1), h: 0.38, fontSize: 11, bold: true, color: ink, fontFace: FONT, valign: 'middle' } } },
       {
         text: {
           text: [ctx.footerText.trim(), `Generated ${generated}`, 'PixelPrint'].filter(Boolean).join(' · '),
-          options: { x: SIDE, y: 7.08, w: 10, h: 0.3, fontSize: 8, color: MUTED, fontFace: FONT },
+          options: { x: SIDE, y: H - 0.42, w: W - 2 * SIDE - 1, h: 0.3, fontSize: 8, color: MUTED, fontFace: FONT },
         },
       },
     ],
-    slideNumber: { x: W - SIDE - 0.8, y: 7.08, w: 0.8, h: 0.3, fontSize: 9, color: MUTED, fontFace: FONT, align: 'right' },
+    slideNumber: { x: W - SIDE - 0.8, y: H - 0.42, w: 0.8, h: 0.3, fontSize: 9, color: MUTED, fontFace: FONT, align: 'right' },
   });
   return { pptx, brand, ink, logo, logoData, generated, watermarkOptions };
 }
@@ -187,11 +202,21 @@ async function finishDeck(pptx: PptxGenJS, sheets: SheetData[]): Promise<Blob> {
 // ---------- the report builder's pages: one slide each, every visual at its place ----------
 
 /**
- * The builder's layout as slides: a page's usable area is fitted into the slide's body (same
- * proportions, centred), and every visual goes at its box: native charts (editable), Tableau's
+ * The builder's layout as slides the size of its page (A4, Letter or Legal, portrait or landscape):
+ * a page's usable area fills the slide's body, and every visual goes at its box: native charts (editable), Tableau's
  * pictures, tables with the rows that fit (the rest on the continuation slides the plan added).
  */
 export async function buildPptxPlaced(ctx: ReportContext, plan: PlacedPlan): Promise<Blob> {
+  // slides the size and orientation of the report's page, so each page is laid out as drawn
+  slideSize({ w: plan.geometry.width / 72, h: plan.geometry.height / 72 });
+  try {
+    return await buildPptxPlacedSized(ctx, plan);
+  } finally {
+    slideSize(WIDE);
+  }
+}
+
+async function buildPptxPlacedSized(ctx: ReportContext, plan: PlacedPlan): Promise<Blob> {
   const sheets = plan.pages.flatMap((p) => p.items.map((i) => i.data));
   await preparePictures(sheets);
   treemapsOf(sheets);
@@ -223,8 +248,20 @@ function slideFit(plan: PlacedPlan) {
 }
 
 async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets: SheetData[], images: ChartImages, failed: Set<ChartModel>): Promise<Blob> {
-  const { pptx, brand, ink, logo, logoData, generated, watermarkOptions } = newDeck(ctx, sheets);
-  if (ctx.coverPage) coverSlide(pptx, ctx, generated, logoData, logo, brand, ctx.watermark ? () => [ctx.watermark!, watermarkOptions] as const : undefined);
+  // the watermark isn't on the slide master (it would sit under the tables and charts): it's
+  // laid on top of each slide, last
+  const { pptx, brand, ink, logo, logoData, generated, watermarkOptions } = newDeck({ ...ctx, watermark: '' }, sheets);
+  const onTop = (slide: PptxGenJS.Slide, front = false) => {
+    if (ctx.watermark && !(front && ctx.watermarkSkipFront)) slide.addText(ctx.watermark, { ...watermarkOptions, color: brand });
+  };
+  if (ctx.coverPage) coverSlide(pptx, ctx, generated, logoData, logo, brand, ctx.watermark && !ctx.watermarkSkipFront ? () => [ctx.watermark!, { ...watermarkOptions, color: brand }] as const : undefined);
+  if (ctx.contents) {
+    // every visual and its slide (the contents may take more than one slide)
+    const groups = ctx.contentsGroups ?? true;
+    const count = Math.max(1, Math.ceil(placedContents(plan, 0, groups).length / CONTENTS_PER_SLIDE));
+    const entries = placedContents(plan, 1 + (ctx.coverPage ? 1 : 0) + count, groups).map((e) => ({ text: e.title, slide: e.page, indent: !!e.group }));
+    for (let c = 0; c < count; c++) onTop(contentsSlide(pptx, entries.slice(c * CONTENTS_PER_SLIDE, (c + 1) * CONTENTS_PER_SLIDE), ink, c > 0), true);
+  }
   const fit = slideFit(plan);
   const headFill = themeOf(ctx.theme).headerFill ? brand : undefined;
   for (const page of plan.pages) {
@@ -245,6 +282,7 @@ async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets:
         placedChart(pptx, slide, item, area, images, failed, fit.scale);
       }
     }
+    onTop(slide);
   }
   return finishDeck(pptx, sheets);
 }
@@ -276,9 +314,8 @@ function placedText(slide: PptxGenJS.Slide, t: NonNullable<PlacedItem['text']>, 
 function placedHeading(slide: PptxGenJS.Slide, item: PlacedItem, box: { x: number; y: number; w: number }, h: number, scale: number, ink: string): void {
   const title = item.continued ? `${item.title} (continued)` : item.title;
   slide.addText(title, { x: box.x, y: box.y, w: box.w, h, fontSize: Math.max(8, 9.5 * scale), bold: true, color: ink, fontFace: FONT, margin: 0, valign: 'top', fit: 'shrink' });
-  if (item.kind === 'table' && item.rowsTotal && (item.continued || item.data.rows.length < item.rowsTotal)) {
-    const from = (item.rowsFrom ?? 0) + 1;
-    slide.addText(`rows ${from}–${from + item.data.rows.length - 1} of ${item.rowsTotal.toLocaleString(REPORT_LOCALE)}`, {
+  if (item.kind === 'table' && item.rowsText) {
+    slide.addText(item.rowsText, {
       x: box.x,
       y: box.y,
       w: box.w,
@@ -293,41 +330,75 @@ function placedHeading(slide: PptxGenJS.Slide, item: PlacedItem, box: { x: numbe
   }
 }
 
-/** A placed table: one line per row, column widths by their content, the report's number style and colour rules. */
+/**
+ * A placed table's lines on this slide: the column header (not for a Form), group bands, rows,
+ * group and grand totals, or a Form's record headings and label/value pairs, in the report's
+ * table style, number style, rules and colour scales. One line per row: it fits its box.
+ */
 function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: PlacedItem, area: { x: number; y: number; w: number; h: number }, rowH: number, scale: number, headFill: string | undefined): void {
-  const data = styleNumbers(item.data, ctx);
+  const grid = item.grid!;
+  const lines = grid.lines.slice(item.lineFrom ?? 0, item.lineTo ?? grid.lines.length);
+  const theme = themeOf(ctx.theme);
   const fontSize = Math.max(6.5, 7.5 * scale);
-  const negativeRed = !!ctx.negativeRed;
-  const headers = data.columns.map((c) => c.label ?? cleanColumnName(c.name));
-  const want = headers.map((h, i) => Math.max(4, h.length * 0.8, ...data.rows.map((r) => r[i]?.text.length ?? 0)));
-  const total = want.reduce((a, b) => a + b, 0) || 1;
-  const colW = want.map((w) => (w / total) * area.w);
-  const line = { type: 'solid' as const, pt: 0.5, color: LINE };
+  const colW = gridWidths(grid, area.w * 72, 14).map((w) => w / 72);
+  const cols = colW.length;
+  const brandHex = hex(ctx.brandColor);
+  const inkHex = hex(brandTextColor(ctx.brandColor));
+  const rowLine = { type: theme.rowLines === 'none' || grid.form ? ('none' as const) : ('solid' as const), pt: 0.5, color: theme.rowLines === 'light' ? 'ECEFF3' : LINE };
   const none = { type: 'none' as const };
-  const rows: PptxGenJS.TableRow[] = [
-    headers.map((text, i) => ({
-      text,
-      options: { bold: true, color: headFill ? hex(contrastText(headFill)) : '1F2933', ...(headFill ? { fill: { color: hex(headFill) } } : {}), align: data.rows.some((r) => typeof r[i]?.value === 'number') ? 'right' : 'left', border: [none, none, { ...line, pt: 0.8 }, none] },
-    })),
-    ...data.rows.map((r) => {
-      const rs = rowStyle(data.columns, r);
-      return r.map((cell, i): PptxGenJS.TableCell => {
-        const st = cellStyle(data.columns[i], cell, rs, negativeRed);
-        return {
-          text: fitText(cell?.text ?? '', colW[i] * 72 - 6, fontSize),
+  const rows: PptxGenJS.TableRow[] = [];
+  const heights: number[] = [];
+  if (grid.headers) {
+    rows.push(
+      grid.headers.map((text, i) => ({
+        text,
+        options: {
+          bold: true,
+          color: headFill ? hex(contrastText(headFill)) : inkHex,
+          ...(headFill ? { fill: { color: hex(headFill) } } : {}),
+          align: grid.numeric[i] ? 'right' : 'left',
+          border: [none, none, { type: 'solid' as const, pt: 0.8, color: headFill ? LINE : brandHex }, none],
+        },
+      })),
+    );
+    heights.push((HEADER_PT / ROW_PT) * rowH);
+  }
+  for (const l of lines) {
+    if (l.kind === 'band' || l.kind === 'title') {
+      const band = l.kind === 'band';
+      const fill = band ? (theme.bandFill ? tint(ctx.brandColor, 0.88) : undefined) : (l.style?.fill ?? tint(ctx.brandColor, 0.93));
+      rows.push([
+        {
+          text: l.text,
           options: {
-            color: hex(st?.color ?? '#1F2933'),
-            ...(st?.fill ? { fill: { color: hex(st.fill) } } : {}),
-            ...(st?.bold ? { bold: true } : {}),
-            align: typeof cell?.value === 'number' ? 'right' : 'left',
-            border: [none, none, line, none],
+            colspan: cols,
+            bold: true,
+            color: !band && l.style?.color ? hex(l.style.color) : inkHex,
+            ...(fill ? { fill: { color: hex(fill) } } : {}),
+            border: [none, none, band && !theme.bandFill ? { type: 'solid' as const, pt: 0.6, color: brandHex } : none, none],
           },
-        };
-      });
-    }),
-  ];
-  const headH = (HEADER_PT / ROW_PT) * rowH; // the header may take two lines
-  slide.addTable(rows, { x: area.x, y: area.y, w: area.w, colW, rowH: [headH, ...data.rows.map(() => rowH)], fontSize, fontFace: FONT, margin: [0.01, 0.04, 0.01, 0.04], valign: 'middle', autoPage: false });
+        },
+      ]);
+    } else {
+      const total = l.role === 'total' || l.role === 'grand';
+      rows.push(
+        l.cells.map((c, i): PptxGenJS.TableCell => ({
+          text: fitText(c.text, colW[i] * 72 - 6, fontSize),
+          options: {
+            color: hex(c.style?.color ?? (c.label ? MUTED : '#1F2933')),
+            ...(c.style?.fill ? { fill: { color: hex(c.style.fill) } } : l.stripe && theme.zebra ? { fill: { color: 'F5F7FA' } } : {}),
+            ...(c.style?.bold || total ? { bold: true } : {}),
+            ...(c.doubleUnderline ? { underline: { style: 'dbl' as const } } : {}),
+            align: c.align,
+            border: [total ? { type: 'solid' as const, pt: 0.6, color: LINE } : none, none, rowLine, none],
+          },
+        })),
+      );
+    }
+    heights.push(rowH);
+  }
+  if (!rows.length) return;
+  slide.addTable(rows, { x: area.x, y: area.y, w: area.w, colW, rowH: heights, fontSize, fontFace: FONT, margin: [0.01, 0.04, 0.01, 0.04], valign: 'middle', autoPage: false });
 }
 
 /** A placed chart: PowerPoint's own chart (editable), else Tableau's picture or the chart's picture, fitted to the box. */
@@ -485,7 +556,7 @@ function coverSlide(
   s.addText(`Generated ${generated}\nPixelPrint`, { x: SIDE, y: y + 0.4, w: 8, h: 0.6, fontSize: 11, color: MUTED, fontFace: FONT, valign: 'top' });
 }
 
-function contentsSlide(pptx: PptxGenJS, entries: ContentsEntry[], brand: string, continued: boolean): void {
+function contentsSlide(pptx: PptxGenJS, entries: ContentsEntry[], brand: string, continued: boolean): PptxGenJS.Slide {
   const s = pptx.addSlide({ masterName: MASTER });
   s.addText(continued ? 'Contents (continued)' : 'Contents', { x: SIDE, y: BODY_TOP, w: 8, h: 0.5, fontSize: 22, bold: true, color: brand, fontFace: FONT });
   const rows: PptxGenJS.TableRow[] = entries.map((e) => [
@@ -493,6 +564,7 @@ function contentsSlide(pptx: PptxGenJS, entries: ContentsEntry[], brand: string,
     { text: String(e.slide), options: { align: 'right', color: MUTED, hyperlink: { slide: e.slide } } },
   ]);
   s.addTable(rows, { x: SIDE, y: BODY_TOP + 0.65, w: W - 2 * SIDE, colW: [W - 2 * SIDE - 1.2, 1.2], fontSize: 13, fontFace: FONT, rowH: 0.34, border: { type: 'none' } });
+  return s;
 }
 
 function sheetSlide(pptx: PptxGenJS, ctx: ReportContext, s: SheetSlide, generated: string, colW: number[], fontSize: number, brand: string): void {

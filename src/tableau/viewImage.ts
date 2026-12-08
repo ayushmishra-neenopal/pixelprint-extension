@@ -36,9 +36,18 @@ export async function workbookName(): Promise<string | undefined> {
   }
 }
 
-/** Images asked for in the last minute: the visual picker's thumbnails are reused by the export. */
-const CACHE_FOR = 60_000;
-const recent = new Map<string, { at: number; image: Promise<SheetImage | undefined> }>();
+/**
+ * Tableau's pictures, kept until the dashboard changes (forgetImages: filters, parameters, Refresh):
+ * each one is Tableau drawing the view, which takes seconds. A picture Tableau couldn't give is
+ * asked again only after a while, not on every redraw.
+ */
+const MISS_FOR = 30_000;
+const recent = new Map<string, { until: number; image: Promise<SheetImage | undefined> }>();
+
+/** The dashboard changed: its pictures are drawn again when next asked for. */
+export function forgetImages(): void {
+  recent.clear();
+}
 
 /** The worksheet as Tableau draws it, or undefined when the helper isn't running or can't get it. */
 export const captureSheet = (sheet: string) => capture(`/api/sheet-image?sheet=${encodeURIComponent(sheet)}`, `"${sheet}"`);
@@ -49,10 +58,13 @@ export const captureDashboard = (dashboard: string, fresh = false) => capture(`/
 /** `fresh`: always ask Tableau now (the export, right after hiding PixelPrint). */
 function capture(path: string, what: string, fresh = false): Promise<SheetImage | undefined> {
   const hit = recent.get(path);
-  if (hit && !fresh && Date.now() - hit.at < CACHE_FOR) return hit.image;
+  if (hit && !fresh && Date.now() < hit.until) return hit.image;
   const image = fetchImage(path, what);
-  recent.set(path, { at: Date.now(), image });
-  void image.then((img) => img ?? recent.delete(path)); // a miss is asked again next time
+  const entry = { until: Infinity, image };
+  recent.set(path, entry);
+  void image.then((img) => {
+    if (!img) entry.until = Date.now() + MISS_FOR; // a miss is asked again after a while
+  });
   return image;
 }
 

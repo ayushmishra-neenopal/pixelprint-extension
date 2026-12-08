@@ -36,8 +36,9 @@ import { preparePictures, withChartImageFallback, type ChartImages, type ChartPn
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import { placeTreemapsDocx, treemapMarker, treemapsOf } from './officeTreemap';
 import type { ChartPicture } from '../charts/model';
-import { HeightRule } from 'docx';
-import { fitText, HEAD_PT, placedCharts, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
+import { HeightRule, LineRuleType } from 'docx';
+import { fitText, HEAD_PT, placedCharts, placedContents, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
+import { gridWidths } from './placedTable';
 import type { PageGeometry } from '../builder/model';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
@@ -228,23 +229,45 @@ async function buildDocxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets:
     right: twips(g.width - g.usable.x - g.usable.width),
   });
   const sections: ISectionOptions[] = [];
-  if (ctx.coverPage) sections.push({ properties: { page }, headers: { default: new Header({ children: watermark }) }, children: coverChildren(ctx, generated, logo, brand, usable) });
+  const skip = !!ctx.watermarkSkipFront;
+  if (ctx.coverPage) sections.push({ properties: { page }, headers: { default: new Header({ children: skip ? [] : watermark }) }, children: coverChildren(ctx, generated, logo, brand, usable) });
   const body: Array<Paragraph | Table> = [];
+  if (ctx.contents) {
+    // every visual and its page (Word numbers the cover too)
+    const contents: Paragraph[] = [heading('Contents', ink, 32, false)];
+    for (const e of placedContents(plan, 1 + (ctx.coverPage ? 1 : 0) + 1, ctx.contentsGroups ?? true)) {
+      contents.push(new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: usable }], indent: e.group ? { left: 360 } : undefined, spacing: { before: 40, after: 40 }, children: [new TextRun({ text: e.title, size: e.group ? 18 : 20, color: e.group ? MUTED : undefined, font: FONT }), new TextRun({ text: `\t${e.page}`, size: 20, color: MUTED, font: FONT })] }));
+    }
+    if (skip) {
+      // a section of its own, whose header has no watermark
+      const plain = docxDecor({ ...ctx, watermark: '' }, g.landscape, twips(g.landscape ? g.height : g.width), twips(g.landscape ? g.width : g.height), usable);
+      sections.push({ properties: { page }, headers: { default: plain.header }, footers: { default: footer }, children: contents });
+    } else body.push(...contents);
+  }
+  // Word puts a paragraph between tables (and after the last one): a 1 pt one, so a page's layout,
+  // as tall as the page, still fits on it (a full line pushed it to the next page, leaving blank pages)
+  const thin = (pageBreakBefore: boolean) => new Paragraph({ pageBreakBefore, spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, run: { size: 2 }, children: [] });
   plan.pages.forEach((pg, i) => {
-    if (i > 0) body.push(new Paragraph({ pageBreakBefore: true, spacing: { before: 0, after: 0 }, children: [] }));
+    if (i > 0 || (ctx.contents && !skip)) body.push(thin(true));
     body.push(placedPageTable(ctx, pg, g, ink, images, failed));
   });
+  body.push(thin(false));
   sections.push({ properties: { page }, headers: { default: header }, footers: { default: footer }, children: body });
   return packDocx(ctx, sheets, sections, ink, sheets.some((d) => d.chart?.model?.series.some((s) => s.kind === 'area')));
 }
+
+/** Points kept free at the foot of a Word page (the 1 pt paragraphs around its layout table, rounding). */
+const PAGE_SLACK_PT = 4;
 
 /** One page: bands of visuals that share vertical space, as rows of a 12-column borderless table. */
 function placedPageTable(ctx: ReportContext, pg: PlacedPage, g: PageGeometry, ink: string, images: ChartImages, failed: Set<ChartModel>): Table {
   const colW = (g.usable.width / 12) * 20; // twips
   const toCol = (x: number) => Math.round(((x - g.usable.x) / g.usable.width) * 12);
   const none = { style: BorderStyle.NONE, size: 0, color: 'auto' };
-  // each item's grid columns and its top / bottom (points)
-  const items = pg.items.map((it) => ({ it, c0: Math.max(0, toCol(it.box.x - 4)), c1: Math.min(12, toCol(it.box.x + it.box.width + 4)), top: it.box.y, bottom: it.box.y + it.box.height }));
+  // each item's grid columns and its top / bottom (points); the page keeps a few points free at
+  // its foot for the paragraphs Word puts around tables (else the last row moves to a page of its own)
+  const foot = g.usable.y + g.usable.height - PAGE_SLACK_PT;
+  const items = pg.items.map((it0) => (it0.box.y + it0.box.height > foot ? { ...it0, box: { ...it0.box, height: Math.max(12, foot - it0.box.y) } } : it0)).map((it) => ({ it, c0: Math.max(0, toCol(it.box.x - 4)), c1: Math.min(12, toCol(it.box.x + it.box.width + 4)), top: it.box.y, bottom: it.box.y + it.box.height }));
   // bands: items whose vertical ranges overlap (transitively)
   const sorted = [...items].sort((a, b) => a.top - b.top);
   const bands: Array<typeof items> = [];
@@ -305,7 +328,7 @@ function placedPageTable(ctx: ReportContext, pg: PlacedPage, g: PageGeometry, in
 function placedChildren(ctx: ReportContext, it: PlacedItem, width: number, ink: string, images: ChartImages, failed: Set<ChartModel>): Array<Paragraph | Table> {
   if (it.kind === 'text') return textDocx(it.text!);
   const title = it.continued ? `${it.title} (continued)` : it.title;
-  const rows = it.kind === 'table' && it.rowsTotal && (it.continued || it.data.rows.length < it.rowsTotal) ? `   rows ${(it.rowsFrom ?? 0) + 1}–${(it.rowsFrom ?? 0) + it.data.rows.length} of ${it.rowsTotal.toLocaleString(REPORT_LOCALE)}` : '';
+  const rows = it.kind === 'table' && it.rowsText ? `   ${it.rowsText}` : '';
   const head = new Paragraph({ keepNext: true, spacing: { before: 0, after: 60 }, children: [new TextRun({ text: title, bold: true, size: 18, color: ink, font: FONT }), ...(rows ? [new TextRun({ text: rows, size: 14, color: MUTED, font: FONT })] : [])] });
   const hPx = Math.round(((it.box.height - HEAD_PT - 6) * 96) / 72);
   const wPx = Math.round(width * PX_PER_TWIP);
@@ -314,7 +337,7 @@ function placedChildren(ctx: ReportContext, it: PlacedItem, width: number, ink: 
     return new Paragraph({ children: [new ImageRun({ type: 'png', data: png.data, transformation: { width: Math.round(png.width * k), height: Math.round(png.height * k) }, altText: { name, description: `Chart: ${name}${marker}`, title: name } })] });
   };
   if (it.kind === 'note') return [head, note(it.note ?? '')];
-  if (it.kind === 'table') return [head, placedTableDocx(ctx, it.data, width)];
+  if (it.kind === 'table') return [head, placedTableDocx(ctx, it, width)];
   const chart = it.data.chart!;
   if (!chart.model && chart.table) return [head, ...crossTableBlock({ ...chart.table, title: '' }, width)];
   if (!chart.model && chart.picture?.png) {
@@ -354,33 +377,57 @@ function textDocx(t: NonNullable<PlacedItem['text']>): Paragraph[] {
   );
 }
 
-/** A placed table: one line per row, widths by content, the report's number style and colour rules. */
-function placedTableDocx(ctx: ReportContext, raw: SheetData, width: number): Table {
-  const data = styleNumbers(raw, ctx);
+/**
+ * A placed table's lines on this page: the column header (not for a Form), group bands, rows,
+ * group and grand totals, or a Form's record headings and label/value pairs, in the report's
+ * table style, number style, rules and colour scales.
+ */
+function placedTableDocx(ctx: ReportContext, it: PlacedItem, width: number): Table {
+  const grid = it.grid!;
+  const lines = grid.lines.slice(it.lineFrom ?? 0, it.lineTo ?? grid.lines.length);
+  const theme = themeOf(ctx.theme);
   const size = 15; // half-points: 7.5 pt
-  const headers = data.columns.map((c) => c.label ?? cleanColumnName(c.name));
-  const want = headers.map((h, i) => Math.max(4, Math.min(30, h.length * 0.8), ...data.rows.map((r) => r[i]?.text.length ?? 0)));
-  const total = want.reduce((a, b) => a + b, 0) || 1;
-  const widths = want.map((w) => Math.floor((w / total) * width));
-  const numeric = (i: number) => data.rows.some((r) => typeof r[i]?.value === 'number');
-  const headFill = themeOf(ctx.theme).headerFill ? hex(ctx.brandColor) : undefined;
-  const rows = [
-    new TableRow({
-      tableHeader: true,
-      children: headers.map((h, i) => cell(h, widths[i], { align: numeric(i) ? 'right' : 'left', bold: true, size, fill: headFill, color: headFill ? hex(contrastText(ctx.brandColor)) : '1F2933' })),
-    }),
-    ...data.rows.map((r) => {
-      const rs = rowStyle(data.columns, r);
-      return new TableRow({
-        cantSplit: true,
-        children: r.map((c, i) => {
-          const st = cellStyle(data.columns[i], c, rs, !!ctx.negativeRed);
-          return cell(fitText(c?.text ?? '', (widths[i] - 140) / 20, 7.5), widths[i], { align: typeof c?.value === 'number' ? 'right' : 'left', size, bold: !!st?.bold, color: st?.color ? hex(st.color) : undefined, fill: st?.fill ? hex(st.fill) : undefined, padY: 10 });
+  const widths = gridWidths(grid, width, 500).map((w) => Math.floor(w));
+  const cols = widths.length;
+  const ink = hex(brandTextColor(ctx.brandColor));
+  const headFill = theme.headerFill ? hex(ctx.brandColor) : undefined;
+  const rows: TableRow[] = [];
+  if (grid.headers) {
+    rows.push(
+      new TableRow({
+        tableHeader: true,
+        children: grid.headers.map((h, i) => cell(h, widths[i], { align: grid.numeric[i] ? 'right' : 'left', bold: true, size, fill: headFill, color: headFill ? hex(contrastText(ctx.brandColor)) : ink, bottomRule: headFill ? undefined : hex(ctx.brandColor) })),
+      }),
+    );
+  }
+  for (const l of lines) {
+    if (l.kind === 'band' || l.kind === 'title') {
+      const band = l.kind === 'band';
+      const fill = band ? (theme.bandFill ? tintHex(ctx.brandColor, 0.88) : undefined) : hex(l.style?.fill ?? '') || tintHex(ctx.brandColor, 0.93);
+      rows.push(new TableRow({ cantSplit: true, children: [cell(l.text, widths.reduce((a, b) => a + b, 0), { span: cols, bold: true, size, fill, color: !band && l.style?.color ? hex(l.style.color) : ink, padY: 20 })] }));
+    } else {
+      const total = l.role === 'total' || l.role === 'grand';
+      rows.push(
+        new TableRow({
+          cantSplit: true,
+          children: l.cells.map((c, i) =>
+            cell(fitText(c.text, (widths[i] - 140) / 20, 7.5), widths[i], {
+              align: c.align,
+              size,
+              bold: !!c.style?.bold || total,
+              color: c.style?.color ? hex(c.style.color) : c.label ? MUTED : undefined,
+              fill: c.style?.fill ? hex(c.style.fill) : l.stripe && theme.zebra ? ZEBRA : undefined,
+              topRule: total ? LINE : undefined,
+              doubleUnderline: !!c.doubleUnderline,
+              padY: 10,
+            }),
+          ),
         }),
-      });
-    }),
-  ];
-  return table(rows, widths, themeOf(ctx.theme).rowLines);
+      );
+    }
+  }
+  if (!rows.length) rows.push(new TableRow({ children: [cell('', width, {})] }));
+  return table(rows, widths, grid.form ? 'none' : theme.rowLines);
 }
 
 /** In every chart part, each area series' fill gets an alpha: 35 % when there are several, 50 % alone. */

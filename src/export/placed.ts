@@ -1,13 +1,15 @@
 // The report builder's layout, ready for the exporters: every placed visual's box on its page
 // (points), what it shows, and the rows of a table that fit its box. Rows that don't fit continue
-// on full-width pages right after that page ("(continued)"). One plan, used by PDF and PowerPoint
+// on pages right after that page, in the same column as the visual (its width, the page's height) ("(continued)"). One plan, used by PDF and PowerPoint
 // (step 3: Word and Excel), so all formats split a long table the same way.
 
-import type { LayoutBlock, ReportLayout, TextContent } from '../app/store';
+import type { LayoutBlock, LayoutPage, ReportLayout, TextContent } from '../app/store';
 import type { ChartModel } from '../charts/model';
 import { blockBox, pageGeometry, readingOrder, type PageGeometry } from '../builder/model';
 import type { SheetData } from '../tableau/sheets';
 import type { PdfOptions } from './pdf';
+import type { ReportContext } from '../report/context';
+import { bandStarts, paginate, rowsLabel, tableGrid, type TableGrid } from './placedTable';
 
 /** A block's heading line, in points (the builder draws the same). */
 export const HEAD_PT = 15;
@@ -44,11 +46,16 @@ export interface PlacedItem {
   text?: TextContent;
   data: SheetData;
   note?: string; // kind 'note': why nothing is drawn
-  /** table: rows before this page, and the table's total, for "rows 41–80 of 120" */
-  rowsFrom?: number;
-  rowsTotal?: number;
+  /** table: its lines (bands, rows, totals; a Form's records) and the ones on this page */
+  grid?: TableGrid;
+  lineFrom?: number;
+  lineTo?: number;
+  /** table: "rows 41–80 of 120" when the page shows part of it ('' for all of it) */
+  rowsText?: string;
   /** table: every row (Excel writes them all, at the block's place) */
   full?: SheetData;
+  /** table: its groups and the page (index in the plan) each starts on, for the contents */
+  groups?: Array<{ text: string; page: number }>;
 }
 
 export interface PlacedPage {
@@ -70,16 +77,25 @@ export interface PlacedSource {
 /** How many table rows fit a box (one line each, under the heading and the column header). */
 export const rowsThatFit = (height: number): number => Math.max(1, Math.floor((height - HEAD_PT - HEADER_PT - 2) / ROW_PT));
 
+/** How many table lines fit a box: a Form has no column header. */
+export const linesThatFit = (height: number, header: boolean): number => (header ? rowsThatFit(height) : Math.max(1, Math.floor((height - HEAD_PT - 2) / ROW_PT)));
+
 /** Pages, boxes and table slices for a layout; `sources` is keyed by block id. */
-export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<string, PlacedSource>): PlacedPlan {
+export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<string, PlacedSource>, ctx: ReportContext): PlacedPlan {
   const geometry = pageGeometry(page.pageSize, page.orientation);
   const full: Box = inset({ ...geometry.usable });
   const pages: PlacedPage[] = [];
-  layout.pages.forEach((p) => {
+  type Carry = { block: string; item: PlacedItem; slices: Array<{ from: number; to: number }>; box: Box };
+  // pages a table continues on that have the person's own visuals beside it
+  const conts = new Map<string, LayoutPage>();
+  for (const p of layout.pages) if (p.continues) conts.set(`${p.continues.block}|${p.continues.part}`, p);
+  const used = new Set<LayoutPage>();
+
+  /** A page's visuals as items, and its tables that run on past their box. */
+  const itemsOf = (list: LayoutBlock[]): { here: PlacedItem[]; carry: Carry[] } => {
     const here: PlacedItem[] = [];
-    const carry: Array<{ title: string; data: SheetData; from: number }> = [];
-    const blocks = [...p.blocks].sort((a, b) => a.row - b.row || a.col - b.col);
-    for (const block of blocks) {
+    const carry: Carry[] = [];
+    for (const block of [...list].sort((a, b) => a.row - b.row || a.col - b.col)) {
       const box = inset(blockBox(block, geometry));
       if (block.source.kind === 'text') {
         // a text box: its words, as typed (an empty one is left out)
@@ -97,23 +113,61 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
         here.push({ box, title, continued: false, kind: 'chart', data });
         continue;
       }
-      // a table (also a chart that couldn't be built: its rows, as the other exports do)
-      const fit = rowsThatFit(box.height);
+      // a table (also a chart that couldn't be built: its rows, as the other exports do), as lines:
+      // group bands, rows, totals (or a Form's records), split where the box and the pages end
       const table = { ...data, chart: undefined };
-      here.push({ box, title, continued: false, kind: 'table', data: { ...table, rows: data.rows.slice(0, fit) }, rowsFrom: 0, rowsTotal: data.rows.length, full: table });
-      if (data.rows.length > fit) carry.push({ title, data, from: fit });
+      const grid = tableGrid(table, ctx);
+      const header = !grid.form;
+      const slices = paginate(grid, linesThatFit(box.height, header), linesThatFit(full.height, header));
+      const item: PlacedItem = { box, title, continued: false, kind: 'table', data: table, grid, lineFrom: slices[0].from, lineTo: slices[0].to, rowsText: rowsLabel(grid, slices[0].from, slices[0].to), full: table };
+      here.push(item);
+      carry.push({ block: block.id, item, slices, box });
     }
+    return { here, carry };
+  };
+
+  /**
+   * A page, then the pages its long tables continue on: each the table as wide as the visual and
+   * where it was across the page, top to bottom, with the visuals the person put beside it.
+   */
+  const emit = (here: PlacedItem[], carry: Carry[]) => {
+    const at = pages.length;
     pages.push({ items: here });
-    // the rows that didn't fit: full-width pages right after this one
     for (const c of carry) {
-      const fit = rowsThatFit(full.height);
-      for (let from = c.from; from < c.data.rows.length; from += fit) {
-        pages.push({
-          items: [{ box: full, title: c.title, continued: true, kind: 'table', data: { ...c.data, chart: undefined, rows: c.data.rows.slice(from, from + fit) }, rowsFrom: from, rowsTotal: c.data.rows.length }],
-        });
+      const box: Box = { x: c.box.x, width: c.box.width, y: full.y, height: full.height };
+      const pageOf = [at];
+      c.slices.slice(1).forEach((sl, k) => {
+        const cont: PlacedItem = { ...c.item, box, continued: true, lineFrom: sl.from, lineTo: sl.to, rowsText: rowsLabel(c.item.grid!, sl.from, sl.to), groups: undefined };
+        pageOf.push(pages.length);
+        const own = conts.get(`${c.block}|${k + 1}`);
+        if (!own) return void pages.push({ items: [cont] });
+        used.add(own);
+        const o = itemsOf(own.blocks);
+        emit([cont, ...o.here], o.carry);
+      });
+      // the groups' pages
+      c.item.groups = bandStarts(c.item.grid!, c.slices).map((g) => ({ ...g, page: pageOf[g.page] ?? at }));
+      // pages set up beside rows that no longer reach them (fewer rows now): their visuals, on pages of their own
+      for (let k = c.slices.length; conts.has(`${c.block}|${k}`); k++) {
+        const own = conts.get(`${c.block}|${k}`)!;
+        used.add(own);
+        const o = itemsOf(own.blocks);
+        emit(o.here, o.carry);
       }
     }
-  });
+  };
+
+  for (const p of layout.pages) {
+    if (p.continues) continue; // with its table
+    const o = itemsOf(p.blocks);
+    emit(o.here, o.carry);
+  }
+  // pages whose table isn't in the report any more (or isn't a table now): as ordinary pages, at the end
+  for (const p of layout.pages) {
+    if (!p.continues || used.has(p)) continue;
+    const o = itemsOf(p.blocks);
+    emit(o.here, o.carry);
+  }
   return { geometry, pages };
 }
 
@@ -121,6 +175,15 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
 export const isDrawnChart = (d: SheetData): boolean => !!d.chart && (!!d.chart.model || !!d.chart.picture || !!d.chart.table);
 
 const emptyData = (title: string): SheetData => ({ sheet: title, columns: [], rows: [], totalRows: 0, isComplete: true });
+
+/** The contents: every placed visual's heading and its page (`first`: the number of the plan's first page). */
+export function placedContents(plan: PlacedPlan, first: number, groups = false): Array<{ title: string; page: number; group?: boolean }> {
+  return plan.pages.flatMap((p, i) =>
+    p.items
+      .filter((it) => it.kind !== 'text' && !it.continued && it.title)
+      .flatMap((it) => [{ title: it.title, page: first + i }, ...(groups ? (it.groups ?? []).map((g) => ({ title: g.text, page: first + g.page, group: true })) : [])]),
+  );
+}
 
 /** Every placed chart model with the box it fills, for drawing it (PDF) or its picture fallback (Office). */
 export function placedCharts(plan: PlacedPlan): Array<{ model: ChartModel; item: PlacedItem }> {

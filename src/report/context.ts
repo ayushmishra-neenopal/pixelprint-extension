@@ -20,6 +20,9 @@ export interface ReportContext {
   contents?: boolean; // 5d
   contentsGroups?: boolean; // 5d (default true)
   watermark?: string; // 5d ('' / undefined = none)
+  watermarkSkipFront?: boolean; // the report builder: no watermark on the cover and contents
+  /** the report builder: the watermark as a picture (PNG data URL, the page's size) laid on top of each page */
+  watermarkImage?: string;
   theme?: ReportThemeId; // 6e (default classic)
   zeroDash?: boolean; // 6f: zeros written "–"
   accountingTotals?: boolean; // 6f: double underline under the final total

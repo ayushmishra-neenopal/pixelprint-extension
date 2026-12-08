@@ -14,6 +14,7 @@ export interface ModelCell {
   align: 'left' | 'right';
   style?: CellStyle; // colour / fill / bold from rules or red negatives
   doubleUnderline?: boolean; // 6f: accounting double underline (numbers of the final total)
+  value?: Cell['value']; // the raw value (Excel writes numbers and dates as such)
 }
 
 /** Negatives in the template's style and (6f) zeros as "–", on every cell's text. */
@@ -53,7 +54,7 @@ export function buildSheetModel(data: SheetData, ctx: ReportContext): SheetModel
 
   const dataRow = (row: Cell[]): ModelCell[] => {
     const rs = rowStyle(g.columns, row);
-    return row.map((cell, i) => ({ text: cell?.text ?? '', align: align(i), style: cellStyle(g.columns[i], cell, rs, negativeRed) }));
+    return row.map((cell, i) => ({ text: cell?.text ?? '', align: align(i), style: cellStyle(g.columns[i], cell, rs, negativeRed), value: cell?.value ?? null }));
   };
   const wording = totalWording(g);
   const labelCol = totalLabelColumn(g);
@@ -67,7 +68,8 @@ export function buildSheetModel(data: SheetData, ctx: ReportContext): SheetModel
       return {
         text,
         align: align(i),
-        style: { bold: true, ...cellStyle(g.columns[i], restyled, undefined, negativeRed) },
+        style: { bold: true, ...cellStyle(g.columns[i], restyled, undefined, negativeRed, { scale: false }) },
+        value: restyled?.value ?? null,
         ...(final && ctx.accountingTotals && text ? { doubleUnderline: true } : {}),
       };
     });

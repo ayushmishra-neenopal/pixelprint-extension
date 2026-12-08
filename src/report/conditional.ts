@@ -39,6 +39,98 @@ export const STYLES: Record<StyleId, { label: string; style: CellStyle }> = {
 
 export const NEGATIVE_RED = '#C0392B';
 
+// ---------- colour scales ----------
+// ≈ Excel's "Color Scales": each number in the column gets a colour between the low and the
+// high colour (through a middle one), by where it sits between the column's lowest and highest
+// value (or the numbers typed). Rules still win over the scale.
+
+export type ScalePresetId = 'red-yellow-green' | 'green-yellow-red' | 'red-white-green' | 'white-blue' | 'white-green' | 'white-red' | 'blue-white-red';
+
+export const SCALE_PRESETS: Record<ScalePresetId, { label: string; colors: string[] }> = {
+  'red-yellow-green': { label: 'Red → Yellow → Green', colors: ['#F8696B', '#FFEB84', '#63BE7B'] },
+  'green-yellow-red': { label: 'Green → Yellow → Red', colors: ['#63BE7B', '#FFEB84', '#F8696B'] },
+  'red-white-green': { label: 'Red → White → Green', colors: ['#F8696B', '#FCFCFF', '#63BE7B'] },
+  'blue-white-red': { label: 'Blue → White → Red', colors: ['#5A8AC6', '#FCFCFF', '#F8696B'] },
+  'white-blue': { label: 'White → Blue', colors: ['#FCFCFF', '#5A8AC6'] },
+  'white-green': { label: 'White → Green', colors: ['#FCFCFF', '#63BE7B'] },
+  'white-red': { label: 'White → Red', colors: ['#FCFCFF', '#F8696B'] },
+};
+
+/** A column's colour scale, as set up (template / report). */
+export interface ColorScale {
+  preset: ScalePresetId;
+  /** colour the cell's background (default) or its text */
+  target?: 'fill' | 'text';
+  /** typed low / middle / high points ('' / absent: the column's lowest, midpoint, highest) */
+  min?: string;
+  mid?: string;
+  max?: string;
+}
+
+/** A colour scale with the numbers it runs between, worked out from the column's data. */
+export interface ResolvedScale {
+  colors: string[];
+  target: 'fill' | 'text';
+  lo: number;
+  hi: number;
+  mid?: number;
+  /** the points were typed (Excel: number points), else the column's own min/max */
+  typed: { min: boolean; mid: boolean; max: boolean };
+}
+
+/** The scale's low / middle / high numbers over the column's values. */
+export function resolveScale(scale: ColorScale, values: number[]): ResolvedScale | undefined {
+  const preset = SCALE_PRESETS[scale.preset];
+  if (!preset) return undefined;
+  const min = parseNumber(scale.min);
+  const max = parseNumber(scale.max);
+  const mid = parseNumber(scale.mid);
+  let lo = min ?? Infinity;
+  let hi = max ?? -Infinity;
+  if (min === null || max === null) {
+    for (const v of values) {
+      if (min === null && v < lo) lo = v;
+      if (max === null && v > hi) hi = v;
+    }
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return undefined;
+  return {
+    colors: preset.colors,
+    target: scale.target ?? 'fill',
+    lo,
+    hi,
+    mid: preset.colors.length === 3 ? (mid ?? (lo + hi) / 2) : undefined,
+    typed: { min: min !== null, mid: mid !== null, max: max !== null },
+  };
+}
+
+/** The colour of one number on the scale. */
+export function scaleColor(s: ResolvedScale, v: number): string {
+  const lerp = (a: string, b: string, t: number) => mixHex(a, b, Math.max(0, Math.min(1, t)));
+  if (s.colors.length === 3 && s.mid !== undefined) {
+    if (v <= s.mid) return lerp(s.colors[0], s.colors[1], s.mid === s.lo ? 1 : (v - s.lo) / (s.mid - s.lo));
+    return lerp(s.colors[1], s.colors[2], s.hi === s.mid ? 0 : (v - s.mid) / (s.hi - s.mid));
+  }
+  return lerp(s.colors[0], s.colors[s.colors.length - 1], s.hi === s.lo ? 1 : (v - s.lo) / (s.hi - s.lo));
+}
+
+function mixHex(a: string, b: string, t: number): string {
+  const p = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+/** Text in a scale colour (text target): darkened so it reads on white. */
+export function scaleTextColor(hex: string): string {
+  return mixHex(hex, '#000000', 0.35);
+}
+
+export function describeScale(scale: ColorScale): string {
+  const p = SCALE_PRESETS[scale.preset]?.label ?? scale.preset;
+  const range = scale.min || scale.max ? `, ${scale.min || 'lowest'} to ${scale.max || 'highest'}` : '';
+  return `${p}${range}${scale.target === 'text' ? ' (text)' : ''}`;
+}
+
 export const NUMBER_OPS: Array<[RuleOp, string]> = [
   ['lt', '<'],
   ['le', '≤'],
@@ -120,8 +212,14 @@ export function rowStyle(columns: SheetColumn[], row: Cell[]): CellStyle | undef
  * Final style of one cell, strongest last: row style → "negatives in red" (beats a row's text
  * colour, keeps its fill) → the column's first matching "cell" rule. Totals pass row = undefined.
  */
-export function cellStyle(column: SheetColumn, cell: Cell | null | undefined, row: CellStyle | undefined, negativeRed: boolean): CellStyle | undefined {
+export function cellStyle(column: SheetColumn, cell: Cell | null | undefined, row: CellStyle | undefined, negativeRed: boolean, opts: { scale?: boolean } = {}): CellStyle | undefined {
   const style: CellStyle = { ...row };
+  // the colour scale (Excel draws its own: opts.scale false)
+  if (column.scale && opts.scale !== false && typeof cell?.value === 'number') {
+    const c = scaleColor(column.scale, cell.value);
+    if (column.scale.target === 'text') style.color = scaleTextColor(c);
+    else style.fill = c;
+  }
   if (negativeRed && typeof cell?.value === 'number' && cell.value < 0) style.color = NEGATIVE_RED;
   const rule = column.rules?.find((r) => r.scope === 'cell' && matches(r, cell));
   if (rule) Object.assign(style, STYLES[rule.style].style);

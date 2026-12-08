@@ -212,3 +212,10 @@ body.panel .vis-card.on .vis-select { background: var(--pp-blue); border-color: 
 body.panel[data-size='compact'] .vis-grid,
 body.panel[data-narrow] .vis-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
 body.panel[data-narrow] .vis-card.board { grid-column: auto; }
+
+/* ---------- loading: nothing of the panel shows until PixelPrint knows its screen ---------- */
+body.booting > :not(#pp-boot) { visibility: hidden !important; }
+.pp-boot { position: fixed; inset: 0; z-index: 300; display: grid; place-content: center; justify-items: center; gap: 12px; background: var(--pp-bg); color: var(--pp-muted); font: 600 13px/1.4 'Segoe UI', system-ui, sans-serif; }
+body:not(.booting) .pp-boot { display: none; }
+.pp-boot-mark { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(145deg, #4c9bff, #2f80ed); position: relative; animation: pp-boot-pulse 1s ease-in-out infinite alternate; }
+@keyframes pp-boot-pulse { from { opacity: 0.55; transform: scale(0.94); } to { opacity: 1; transform: scale(1); } }

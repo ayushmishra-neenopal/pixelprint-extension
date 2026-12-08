@@ -70,6 +70,8 @@ function offline(err: unknown): string {
 // =====================================================================
 
 export interface SavedOptions {
+  /** the report just finished in the builder: marked, and scrolled to */
+  highlight?: string;
   onOpen(report: SavedReport): Promise<void> | void;
   onSchedule(report: SavedReport): void;
   onCreate(): void;
@@ -106,11 +108,11 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
       ? shown
           .map(
             (r) => `
-      <article class="pe-saved" data-id="${esc(r.id)}">
+      <article class="pe-saved${r.id === o.highlight ? ' just' : ''}" data-id="${esc(r.id)}">
         <div class="pe-saved-main">
           <span class="pe-saved-icon">${svg('file')}</span>
           <div class="pe-saved-text">
-            <h3>${esc(r.name)}</h3>
+            <h3>${esc(r.name)}${r.id === o.highlight ? ' <span class="pe-status active">Just saved</span>' : ''}</h3>
             <p>${esc(describeSetup(r))}${r.dashboard ? ` · <span title="Dashboard">${esc(r.dashboard)}</span>` : ''}</p>
             <p class="pe-muted">Created by ${esc(nameOf(r.createdBy))} on ${esc(day(r.createdAt))}${r.updatedAt !== r.createdAt ? ` · updated ${esc(day(r.updatedAt))}` : ''}</p>
           </div>
@@ -179,6 +181,7 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
       search.hidden = all.length < 4;
       host.querySelector('[data-folder]')!.innerHTML = `Kept in the project folder: <code title="${esc(folder)}">${esc(folder)}</code>`;
       draw();
+      host.querySelector('.pe-saved.just')?.scrollIntoView({ block: 'center' });
     })
     .catch((err: unknown) => (list.innerHTML = offline(err)));
 }
@@ -340,7 +343,7 @@ export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {
           <section class="pe-box">
             <h2>${svg('file')} Report</h2>
             <label class="pe-f"><span>Saved report *</span><select data-k="report">${reports.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select></label>
-            <div class="pe-f"><span>Formats *</span><div class="pe-pills" data-k="formats">${SEND_FORMATS.map((f) => `<label class="pe-pill"><input type="checkbox" value="${f}" /><i style="background:${FORMAT_LOOK[f].color}"></i>${FORMAT_LOOK[f].label}</label>`).join('')}</div></div>
+            <div class="pe-f"><span>Format *</span><div class="pe-pills" data-k="formats" role="radiogroup" aria-label="Format">${SEND_FORMATS.map((f) => `<label class="pe-pill"><input type="radio" name="sched-format" value="${f}" /><i style="background:${FORMAT_LOOK[f].color}"></i>${FORMAT_LOOK[f].label}</label>`).join('')}</div></div>
           </section>
           <section class="pe-box">
             <h2>${svg('user')} Recipients</h2>
@@ -378,7 +381,9 @@ export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {
     const daySel = $<HTMLSelectElement>('day');
     const error = $<HTMLElement>('error');
     report.value = s.reportId ?? first.id;
-    for (const box of $('formats').querySelectorAll<HTMLInputElement>('input')) box.checked = s.formats.includes(box.value as FileFormat);
+    // one format per schedule: the first it had (older schedules may list several)
+    const chosen = s.formats.find((f) => SEND_FORMATS.includes(f)) ?? 'pdf';
+    for (const box of $('formats').querySelectorAll<HTMLInputElement>('input')) box.checked = box.value === chosen;
     $<HTMLInputElement>('time').value = s.time;
     $<HTMLSelectElement>('timeZone').value = s.timeZone;
     $<HTMLInputElement>('startDate').value = s.startDate;
@@ -434,7 +439,7 @@ export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {
     const read = () => {
       const r = reports.find((x) => x.id === report.value);
       if (r) Object.assign(s, { reportId: r.id, name: r.name, dashboard: r.dashboard });
-      s.formats = [...$('formats').querySelectorAll<HTMLInputElement>('input:checked')].map((b) => b.value as FileFormat);
+      s.formats = [...$('formats').querySelectorAll<HTMLInputElement>('input:checked')].slice(0, 1).map((b) => b.value as FileFormat);
       s.day = daySel.value;
       s.time = $<HTMLInputElement>('time').value || '09:00';
       s.timeZone = $<HTMLSelectElement>('timeZone').value;
@@ -463,7 +468,7 @@ export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {
       // a draft from before On/Off is saved On
       const status: Schedule['status'] = s.status === 'paused' ? 'paused' : 'active';
       const problem = !s.formats.length
-        ? 'Pick at least one format.'
+        ? 'Pick a format.'
         : !s.recipients.length
           ? 'Add at least one recipient.'
           : !s.subject.trim()

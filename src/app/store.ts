@@ -2,6 +2,10 @@
 // (helper/store.mjs): saved-reports/<id>/report.json + every file exported from the report, and
 // saved-reports/schedules.json. A web page can't write files, so the helper does it.
 
+import type { ReportFilter } from '../report/reportFilters';
+import type { NegativeStyle, SheetSetting } from '../report/template';
+import type { ReportThemeId } from '../report/theme';
+
 const HELPER = 'http://localhost:4179';
 
 export type PageSize = 'A4' | 'LETTER' | 'LEGAL';
@@ -44,15 +48,57 @@ export interface LayoutBlock {
   row: number; // 0…23
   rows: number; // 1…24
   title?: string; // the block's heading; empty: the sheet's report title
+  /**
+   * The visual's own settings (columns, labels, formats, totals, rules, colour scales, chart),
+   * edited in the builder's right panel. Absent: the workbook's (Configure), else defaults.
+   */
+  setting?: SheetSetting;
+  /** the visual's own filters, in place of the report's (absent: the report's filters) */
+  filters?: ReportFilter[];
 }
 
 export interface LayoutPage {
   id: string;
   blocks: LayoutBlock[];
+  /**
+   * A page a long table continues on, with the person's own visuals beside it: the `part`-th
+   * page after the table's own (1 = the first one). `col`/`span`: the table's column, kept free.
+   * Absent: an ordinary page.
+   */
+  continues?: { block: string; part: number; col: number; span: number };
 }
 
 export interface ReportLayout {
   pages: LayoutPage[];
+}
+
+/**
+ * A report's own "Report and pages" settings, edited in the builder (empty: the workbook's,
+ * from Configure). Saved with the report, so each report has its own cover, footer …
+ */
+export interface ReportOptions {
+  title?: string;
+  subtitle?: string;
+  footerText?: string;
+  coverPage?: boolean;
+  coverNote?: string;
+  contents?: boolean;
+  /** the contents also lists each group of a grouped table, under it */
+  contentsGroups?: boolean;
+  watermark?: string;
+  /** the watermark leaves out the cover and contents pages */
+  watermarkSkipFront?: boolean;
+  /** branding: the logo (JPEG data URL, '' = PixelPrint's mark), the brand colour, the tables' look */
+  logo?: string;
+  brandColor?: string;
+  theme?: ReportThemeId;
+  /** numbers: how negatives are written, negatives in red, zero as "–", double rule under the total */
+  negatives?: NegativeStyle;
+  negativeRed?: boolean;
+  zeroDash?: boolean;
+  accountingTotals?: boolean;
+  /** the report's filters: every visual that has the field keeps only the rows they keep */
+  filters?: ReportFilter[];
 }
 
 export const GRID_COLS = 12;
@@ -70,6 +116,8 @@ export interface ReportSetup {
   formats?: FileFormat[]; // formats exported so far
   /** the report builder's pages; sheets / dashboardPicture follow from it (older reports have none) */
   layout?: ReportLayout;
+  /** the report's own title, cover, contents, footer and watermark */
+  options?: ReportOptions;
 }
 
 export interface SavedFile {
@@ -113,6 +161,12 @@ export interface Schedule {
 /** The helper isn't running (or refused): the screens say how to start it. */
 export class StoreOffline extends Error {}
 
+/** A report with this name exists already (names are compared ignoring case and extra spaces). */
+export class NameTaken extends Error {}
+
+/** A report name as compared: one space between words, lower case. */
+export const sameName = (name: string): string => name.replace(/\s+/g, ' ').trim().toLowerCase();
+
 function user(): string {
   try {
     return sessionStorage.getItem('pixelprint.signedIn') ?? '';
@@ -139,6 +193,7 @@ async function call<T>(path: string, init: { method?: string; json?: unknown; bo
   }
   if (init.raw && response.ok) return response as T;
   const body = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (response.status === 409) throw new NameTaken(body.error ?? 'A report with this name exists already.');
   if (!response.ok) throw new Error(body.error ?? `The helper answered ${response.status}`);
   return body;
 }

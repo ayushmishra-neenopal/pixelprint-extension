@@ -39,3 +39,22 @@ function imageSize(b: Uint8Array, png: boolean): [number, number] | null {
 // Regenerate with: node scripts/make-icon.mjs --rgb
 export const LOGO_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAEYAAABGCAIAAAD+THXTAAAAjElEQVR4nO3UQQ2AMBBE0TrBEX5QgwtcoAnOHPYCIe00r/kC+jLJtmXdJqt1/wES0hwhJYSUEFJCSM+u3x4SEhISEtJn0n6crxuUNOFKSEhISAXJEU9YCQkJCakgOeIJKyEhISEVJEc8YSUkJCSkguSIJ6yEhISEhITUlTRmSAkhJYSUEFJCSAlNSLoBRmsibW31Dz8AAAAASUVORK5CYII=';
+
+/**
+ * A chosen image as a logo: shrunk to fit 600 × 200 px, a JPEG on white (small enough to save,
+ * and pdfmake embeds JPEGs without the slow alpha-channel path). Throws when still too large.
+ */
+export async function shrinkLogo(file: Blob, maxChars = 150_000): Promise<{ dataUrl: string; width: number; height: number }> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 600 / bitmap.width, 200 / bitmap.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const g = canvas.getContext('2d')!;
+  g.fillStyle = '#FFFFFF';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+  if (dataUrl.length > maxChars) throw new Error(`the logo is too large after shrinking (${Math.round(dataUrl.length / 1024)} KB). Try a simpler image`);
+  return { dataUrl, width: canvas.width, height: canvas.height };
+}

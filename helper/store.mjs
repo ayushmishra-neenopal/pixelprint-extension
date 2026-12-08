@@ -105,6 +105,10 @@ export async function handleStore(request, url, reply, send) {
     if (!Array.isArray(body.sheets)) return reply(400, { error: 'Which visuals are in the report?' }), true;
     const id = validId(body.id) ? body.id : newId(name);
     const dir = join(REPORTS, id);
+    // one report per name (ignoring case and extra spaces)
+    const same = (n) => String(n ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const clash = (await listReports()).find((r) => r.id !== id && same(r.name) === same(name));
+    if (clash) return reply(409, { error: `A report called "${clash.name}" already exists. Choose another name.` }), true;
     await mkdir(dir, { recursive: true });
     const old = await readJsonFile(join(dir, 'report.json'), undefined);
     const now = new Date().toISOString();
@@ -120,6 +124,8 @@ export async function handleStore(request, url, reply, send) {
       formats: Array.isArray(body.formats) ? body.formats.map(String) : (old?.formats ?? []),
       // the report builder's pages and placed visuals (kept as sent: the page validates it)
       ...(body.layout && Array.isArray(body.layout.pages) ? { layout: body.layout } : old?.layout ? { layout: old.layout } : {}),
+      // the report's own title, cover, contents, footer and watermark
+      ...(body.options && typeof body.options === 'object' && !Array.isArray(body.options) ? { options: body.options } : old?.options ? { options: old.options } : {}),
       createdBy: old?.createdBy ?? user,
       createdAt: old?.createdAt ?? now,
       updatedBy: user,

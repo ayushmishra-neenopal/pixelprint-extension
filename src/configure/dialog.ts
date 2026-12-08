@@ -85,8 +85,13 @@ async function start(): Promise<void> {
   renderThemes();
   renderPresets();
   setupTabs();
+  if (request.only?.length) {
+    // from the report builder: the rest lives in the builder now
+    for (const t of TAB_IDS) document.getElementById(`tab-${t}`)!.hidden = !request.only.includes(t);
+    showTab(request.only[0]);
+  }
   // 6g: Help panel for the open tab, "?" on busy sections, "Start here" for a never-saved report
-  setupHelp({ firstUse: !request.template.revision, showTab: (t) => showTab(t) });
+  setupHelp({ firstUse: !request.template.revision && !request.only, showTab: (t) => showTab(t) });
   // 6f: any edit may make the settings match a preset, or stop matching one
   document.addEventListener('change', updatePresetState);
   input('brand-color').addEventListener('input', () => applyBrand(input('brand-color').value.toUpperCase()));

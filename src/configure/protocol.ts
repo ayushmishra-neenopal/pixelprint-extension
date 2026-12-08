@@ -20,6 +20,8 @@ export interface ConfigureRequest {
   specs?: Record<string, SheetSpec>;
   /** 6b: the dashboard's current filters and parameters, for the Proof view */
   context?: { filters: AppliedFilter[]; parameters: ParameterValue[]; tableauVersion: string };
+  /** opened from the report builder: only these tabs (the builder has the report's pages, branding and each visual's settings) */
+  only?: Array<'report' | 'branding' | 'sheets' | 'fields' | 'proof'>;
 }
 
 export type ConfigureResult = { action: 'save'; template: ReportTemplate } | { action: 'cancel' };

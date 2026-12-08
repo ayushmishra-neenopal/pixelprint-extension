@@ -6,8 +6,18 @@
     <title>PixelPrint</title>
     <!-- Official Tableau Extensions API library (v1.17.0), must load before our code -->
     <script src="/lib/tableau.extensions.1.latest.min.js"></script>
+    <!-- the loading screen, here and not in the app's CSS: that arrives with the script, and until
+         then the page's raw markup (the export panel) would show for a moment -->
+    <style>
+      body.booting > :not(#pp-boot) { visibility: hidden !important; }
+      body.booting { margin: 0; background: #f4f7fb; }
+      body.booting .pp-boot { position: fixed; inset: 0; z-index: 300; display: grid; place-content: center; justify-items: center; gap: 12px; background: #f4f7fb; color: #7b8794; font: 600 13px/1.4 'Segoe UI', system-ui, sans-serif; }
+      body.booting .pp-boot-mark { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(145deg, #4c9bff, #2f80ed); }
+    </style>
   </head>
-  <body class="panel" data-size="full">
+  <body class="panel booting" data-size="full">
+    <!-- shown until PixelPrint knows which screen to show (no flash of the export panel) -->
+    <div id="pp-boot" class="pp-boot" role="status"><span class="pp-boot-mark"></span><span>Loading PixelPrint…</span></div>
     <header class="topbar">
       <span class="brand" id="brand"><span class="brand-name">PixelPrint</span></span>
       <span id="status" class="status busy" role="status" aria-live="polite">Connecting to Tableau…</span>

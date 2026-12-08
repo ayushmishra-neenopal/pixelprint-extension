@@ -3,7 +3,7 @@ import type { AppliedFilter } from '../tableau/filters';
 import type { ParameterValue } from '../tableau/parameters';
 import type { SheetData } from '../tableau/sheets';
 import { cleanColumnName } from './columns';
-import type { CondRule } from './conditional';
+import { resolveScale, type ColorScale, type CondRule } from './conditional';
 import type { ReportThemeId } from './theme';
 import { presetText, type FormatPreset } from './formats';
 
@@ -24,6 +24,7 @@ export interface ColumnSetting {
   group?: boolean; // 5a: group the report by this column (the first ticked one); shown as a band, not a column
   total?: TotalKind; // 5a: subtotal per group + grand total ('none' when absent)
   rules?: CondRule[]; // 5b: conditional formatting, first match wins
+  scale?: ColorScale; // a colour scale over the column's numbers (rules win over it)
   recordTitle?: boolean; // 5f: in a Form layout, this column's value is each record's heading
 }
 
@@ -320,7 +321,7 @@ export function applyColumns(data: SheetData, setting: SheetSetting | undefined)
       grandTotal: setting.grandTotal ?? true,
       ...(form ? { form: { perLine: setting.formPerLine ?? 2, pageBreak: !!setting.formPageBreak } } : {}),
     },
-    columns: order.map(({ col, s }) => ({
+    columns: order.map(({ col, s, index }) => ({
       ...col,
       label: s?.c.label.trim() || undefined,
       preset: s?.c.format ?? 'auto',
@@ -328,6 +329,7 @@ export function applyColumns(data: SheetData, setting: SheetSetting | undefined)
       group: col.name === groupName || undefined,
       total: s?.c.total && s.c.total !== 'none' ? s.c.total : undefined,
       rules: s?.c.rules?.length ? s.c.rules : undefined,
+      scale: s?.c.scale && isNumberCol(col.dataType) ? resolveScale(s.c.scale, numbersOf(data, index)) : undefined,
       recordTitle: col.name === titleName || undefined,
     })),
     rows: data.rows.map((r) =>
@@ -340,6 +342,9 @@ export function applyColumns(data: SheetData, setting: SheetSetting | undefined)
     ),
   };
 }
+
+const isNumberCol = (t: string) => t === 'int' || t === 'float';
+const numbersOf = (data: SheetData, index: number): number[] => data.rows.map((r) => r[index]?.value).filter((v): v is number => typeof v === 'number');
 
 export function sheetTitle(tpl: ReportTemplate, sheet: string): string {
   return tpl.sheets.find((s) => s.name === sheet)?.title.trim() || sheet;
