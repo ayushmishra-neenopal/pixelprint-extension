@@ -76,7 +76,9 @@ body.panel .bd-add-page:hover:not(:disabled) { border-color: var(--pp-blue); bac
 .bd-show svg { width: 11px; height: 11px; }
 .bd-block-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .bd-loading, .bd-problem { padding: 8px; color: var(--pp-muted); font-size: 11.5px; }
-.bd-problem { color: #8a4b00; background: #fff7e6; height: 100%; }
+.bd-problem { color: #8a4b00; background: #fff7e6; height: 100%; overflow: auto; }
+/* what was read against what the sheet uses, for a visual that couldn't be drawn */
+.bd-problem-detail { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #e8c58a; font-size: 10px; color: #6b4a1a; overflow-wrap: anywhere; user-select: text; }
 .bd-fit { width: 100%; height: 100%; object-fit: contain; display: block; }
 .bd-resize { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 55%, #9aa8b8 55%, #9aa8b8 62%, transparent 62%, transparent 72%, #9aa8b8 72%, #9aa8b8 79%, transparent 79%); opacity: 0; }
 .bd-block:hover .bd-resize, .bd-block.sel .bd-resize { opacity: 1; }

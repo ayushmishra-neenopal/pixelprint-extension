@@ -31,7 +31,7 @@ import { readFilters, type AppliedFilter } from './tableau/filters';
 import { readParameters, type ParameterValue } from './tableau/parameters';
 import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from './tableau/sheets';
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
-import { readSheetSpec, type SheetSpec } from './charts/suggest';
+import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
 import { captureSheet, forgetImages, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage } from './tableau/cleanDashboard';
@@ -1219,17 +1219,63 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
   if (!sheet) return { kind: 'error', text: `"${name}" is no longer on this dashboard.` };
   const all = await previewOf(name);
   const filters = filtersFor(block);
-  const raw = applyReportFilters(all, filters);
+  let raw = applyReportFilters(all, filters);
   const filtered = filtersOn(all, filters).map((f) => describeFilter(f));
-  const setting = await settingFor(sheet, block.show, raw, block.setting);
+  let setting = await settingFor(sheet, block.show, raw, block.setting);
   // the columns (and colour scales) over every row read, then the first rows shown
   // every row read (groups and totals add up as in the exports); the builder shows what fits
   if (block.show === 'table') return { kind: 'table', data: applyColumns(raw, setting), filtered };
-  const chart = await sheetChart(sheet, raw, setting);
-  if (!chart || (!chart.model && !chart.picture && !chart.table)) {
-    return { kind: 'error', text: `${chart?.problem ?? 'No chart could be made from this sheet'}. Try Table, or set the chart up under "Chart" in the panel on the right.`, filtered };
+  let chart = await sheetChart(sheet, raw, setting);
+  if (!isDrawn(chart)) {
+    // the rows kept from the panel's last read may be from before the sheet was ready (still
+    // loading, a filter action on): read the sheet and its design again, once, before giving up
+    specs.delete(name);
+    const fresh = await readSheetPreview(sheet, CHART_PREVIEW_ROWS).catch(() => undefined);
+    if (fresh) {
+      rawPreviews.set(name, fresh);
+      raw = applyReportFilters(fresh, filters);
+      setting = await settingFor(sheet, block.show, raw, block.setting);
+      chart = await sheetChart(sheet, raw, setting);
+      if (isDrawn(chart)) log(`"${name}": drawn after reading the sheet again (the rows kept from before didn't hold its fields)`, 'warn');
+    }
+  }
+  if (!chart || !isDrawn(chart)) {
+    const problem = chart?.problem ?? 'No chart could be made from this sheet';
+    const detail = await fieldsReport(sheet, raw, problem);
+    return { kind: 'error', text: `${problem}. Try Table, or set the chart up under "Chart" in the panel on the right.`, detail, filtered };
   }
   return { kind: 'chart', chart, filtered };
+}
+
+const isDrawn = (chart: SheetChart | undefined): boolean =>!!chart && (!!chart.model || !!chart.picture || !!chart.table);
+
+/**
+ * For a visual that couldn't be drawn: the fields its design uses against the columns Tableau
+ * sent. Logged in full (names and field ids, for matching problems); the short form is returned
+ * for the builder to show under the problem.
+ */
+async function fieldsReport(sheet: Worksheet, raw: SheetData, problem: string): Promise<string> {
+  const spec = await specOf(sheet);
+  const used: SpecField[] = spec ? [...spec.rows, ...spec.columns, ...spec.marks.flatMap((m) => m.encodings.map((e) => e.field))] : [];
+  const unique = [...new Map(used.map((f) => [`${f.name}|${f.id}`, f])).values()];
+  const missing = unique.filter((f) => !/^Measure (Names|Values)$/.test(f.name) && !matchColumn(raw.columns, f));
+  const marks = spec ? spec.marks.map((m) => `${m.type}[${m.encodings.map((e) => `${e.type}:${e.field.name}`).join(', ')}]`).join(' + ') : 'unknown';
+  log(
+    `"${sheet.name}" not drawn: ${problem}. ` +
+      `Read ${raw.rows.length.toLocaleString()} of ${raw.totalRows.toLocaleString()} rows; columns: ${raw.columns.map((c) => `${c.name} {${c.id}} ${c.dataType}`).join('; ') || 'none'}. ` +
+      (spec
+        ? `Design: rows [${spec.rows.map((f) => `${f.name} {${f.id}} ${f.role}/${f.continuous ? 'cont' : 'disc'}`).join('; ')}], columns [${spec.columns.map((f) => `${f.name} {${f.id}} ${f.role}/${f.continuous ? 'cont' : 'disc'}`).join('; ')}], marks ${marks}; ` +
+          `not in the data: ${missing.map((f) => `${f.name} {${f.id}}`).join('; ') || 'none'}`
+        : "Tableau didn't return the sheet's design"),
+    'warn',
+  );
+  if (!spec) return `Tableau didn't return this sheet's design. Columns read: ${raw.columns.map((c) => c.name).join(', ') || 'none'}.`;
+  return [
+    `Rows read: ${raw.rows.length.toLocaleString()} of ${raw.totalRows.toLocaleString()}.`,
+    `Columns read: ${raw.columns.map((c) => c.name).join(', ') || 'none'}.`,
+    `The sheet uses: ${unique.map((f) => f.name).join(', ') || 'nothing on Rows, Columns or Marks'} (marks: ${spec.marks.map((m) => m.type).join(' + ') || 'none'}).`,
+    ...(missing.length ? [`Not in the data: ${missing.map((f) => f.name).join(', ')}.`] : []),
+  ].join(' ');
 }
 
 /** What the exports make of a block, for the builder's inspector. */
@@ -1541,7 +1587,11 @@ async function readPlaced(layout: ReportLayout, progress: { step(text: string): 
     const raw = applyReportFilters(all, filtersFor(block));
     const setting = await settingFor(sheet, block.show, raw, block.setting);
     const data = applyColumns(raw, setting);
-    if (block.show !== 'table') data.chart = await sheetChart(sheet, raw, setting);
+    if (block.show !== 'table') {
+      data.chart = await sheetChart(sheet, raw, setting);
+      // the export prints the rows instead: say why, with what was read (for a matching problem)
+      if (!isDrawn(data.chart)) await fieldsReport(sheet, raw, data.chart?.problem ?? 'No chart could be made from this sheet');
+    }
     data.displayName = title;
     out.set(block.id, { title, data });
   }

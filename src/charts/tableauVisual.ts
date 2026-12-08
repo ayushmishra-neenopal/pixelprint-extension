@@ -154,14 +154,22 @@ async function drawWithTableau(spec: SheetSpec, raw: SheetData, size: { width: n
     }
     return o;
   });
+  // several Marks cards (a dual axis): Tableau wants exactly one per continuous field on the axis
+  // shelf ("Field 'encodings' should be an array of encoding objects one for each of the
+  // continuous fields on 'encodingaxis' shelf"). A measure that isn't in the data leaves the shelf
+  // shorter than the cards: then the cards whose measure is there, else the first card for all.
+  const continuous = tableau.VizImageEncodingType.Continuous;
+  const axis: 'rows' | 'columns' = rows.some((r) => r.type === continuous) ? 'rows' : 'columns';
+  const onAxis = (axis === 'rows' ? spec.rows : spec.columns).filter((f) => f.continuous && fields.has(f.name));
+  const axisCards = cards.length > 1 ? cardsFor(onAxis, cards) : undefined;
   const vizSpec = (full: boolean) => ({
     version: 2,
     data: { values },
     vizlayout: { size: { ...size, setting: tableau.VizImageSizeSettingType.Fixed }, showcolorlegend: true, showrowsgridline: true },
     rows,
     columns,
-    defaultencoding: encodingsOf(cards[0], full),
-    ...(cards.length > 1 ? { encodingaxis: rows.some((r) => r.type === tableau.VizImageEncodingType.Continuous) ? 'rows' : 'columns', encodings: cards.map((c) => encodingsOf(c, full)) } : {}),
+    defaultencoding: encodingsOf(axisCards?.[0] ?? cards[0], full),
+    ...(axisCards && axisCards.length > 1 ? { encodingaxis: axis, encodings: axisCards.map((c) => encodingsOf(c, full)) } : {}),
   });
   try {
     return await tableau.extensions.createVizImageAsync(vizSpec(true));
@@ -172,6 +180,27 @@ async function drawWithTableau(spec: SheetSpec, raw: SheetData, size: { width: n
       throw first;
     }
   }
+}
+
+/**
+ * The Marks card of each continuous field on the axis shelf, in shelf order. A card names its
+ * measure only through one of its encodings (the same field or a copy of it); cards that name none
+ * are handed out in order. Undefined when the cards and fields don't pair up one to one.
+ */
+function cardsFor(onAxis: SpecField[], cards: SheetSpec['marks']): SheetSpec['marks'] | undefined {
+  if (onAxis.length < 2) return undefined;
+  const core = (id: string) => id.replace(/^\[[^\]]*\]\./, '').replace(/:\d+\]$/, ']');
+  if (cards.length === onAxis.length) return cards; // Tableau lists them in shelf order
+  const free = [...cards];
+  const out: SheetSpec['marks'] = [];
+  for (const f of onAxis) {
+    const named = free.find((k) => k.encodings.some((e) => core(e.field.id) === core(f.id)));
+    const card = named ?? free[0];
+    if (!card) return undefined;
+    out.push(card);
+    free.splice(free.indexOf(card), 1);
+  }
+  return out;
 }
 
 /** The sheet's mark type as createVizImageAsync's MarkType (automatic → bar, as a safe default). */

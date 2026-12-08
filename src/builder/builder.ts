@@ -26,7 +26,7 @@ export type BlockContent = (
   | { kind: 'table'; data: SheetData }
   | { kind: 'chart'; chart: SheetChart }
   | { kind: 'image'; url: string }
-  | { kind: 'error'; text: string }
+  | { kind: 'error'; text: string; detail?: string }
 ) & { filtered?: string[] };
 
 /** What the builder needs from the panel (main.ts). */
@@ -1023,7 +1023,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       line.title = line.textContent;
     }
     if (content.kind === 'error') {
-      body.innerHTML = `<div class="bd-problem">${esc(content.text)}</div>`;
+      body.innerHTML = `<div class="bd-problem">${esc(content.text)}${content.detail ? `<div class="bd-problem-detail">${esc(content.detail)}</div>` : ''}</div>`;
     } else if (content.kind === 'image') {
       body.innerHTML = `<img class="bd-fit" alt="" src="${content.url}" />`;
     } else if (content.kind === 'table') {
