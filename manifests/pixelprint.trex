@@ -7,7 +7,7 @@
     <default-locale>en_US</default-locale>
     <name resource-id="name"/>
     <description>PixelPrint: paginated, print-ready exports from Tableau dashboards</description>
-    <author name="Neenopal" email="rahul.maurya@neenopal.com" organization="Neenopal" website="https://neenopal.com"/>
+    <author name="Ayush Mishra" email="ayush.mishra@neenopal.com" organization="Neenopal" website="https://neenopal.com"/>
     <min-api-version>1.11</min-api-version>
     <source-location>
       <url>https://ayushmishra-neenopal.github.io/pixelprint-extension/index.html</url>
