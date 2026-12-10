@@ -251,10 +251,13 @@ export function retitled(options: ReportOptions | undefined, oldName: string, ne
 export function copyName(name: string, taken: Iterable<string>): string {
   const used = new Set([...taken].map(sameName));
   const base = name.replace(/\s+\(copy(?: \d+)?\)$/i, '').trim() || 'Report';
-  for (let i = 1; ; i++) {
-    const next = `${base} (copy${i === 1 ? '' : ` ${i}`})`.slice(0, 120);
+  for (let i = 1; i < 100_000; i++) {
+    // the base is shortened to make room for the suffix: names stay within 120 characters
+    const suffix = ` (copy${i === 1 ? '' : ` ${i}`})`;
+    const next = `${base.slice(0, 120 - suffix.length).trimEnd()}${suffix}`;
     if (!used.has(sameName(next))) return next;
   }
+  return `${base.slice(0, 100).trimEnd()} (copy ${Date.now().toString(36)})`;
 }
 
 /**

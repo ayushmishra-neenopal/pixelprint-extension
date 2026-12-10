@@ -111,12 +111,13 @@ function askName(
     const error = modal.querySelector<HTMLElement>('.pe-error')!;
     const buttons = [...modal.querySelectorAll<HTMLButtonElement>('button')];
     const actions = buttons.filter((b) => !b.hasAttribute('data-cancel'));
-    const taken = new Set(o.taken.map(sameName));
+    const taken = new Map(o.taken.map((n) => [sameName(n), n] as const));
     let running = false;
     const clean = () => input.value.replace(/\s+/g, ' ').trim();
     const check = () => {
       const name = clean();
-      const why = name && taken.has(sameName(name)) ? `A report called “${name}” already exists. Choose another name.` : '';
+      const other = name ? taken.get(sameName(name)) : undefined;
+      const why = other ? `A report called “${other}” already exists. Choose another name.` : '';
       error.textContent = why;
       error.hidden = !why;
       input.classList.toggle('bad', !!why);
@@ -192,6 +193,7 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
     reports = (await listReports()).reports;
     highlight = mark ?? highlight;
     search.hidden = reports.length < 4;
+    if (mark) input.value = ''; // a search mustn't hide the report just copied or renamed
     draw();
     if (mark) host.querySelector(`.pe-saved[data-id="${CSS.escape(mark)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   };

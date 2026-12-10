@@ -313,6 +313,7 @@ async function start(): Promise<void> {
       onOpenPanel: () => {
         currentReport = undefined;
         reportName = undefined;
+        openSeq++;
         hideBuilder();
         log('Export panel opened from Home');
         updateReportLine();
@@ -896,6 +897,7 @@ async function openReport(setup: ReportSetup): Promise<void> {
   // a new report starts with one empty page
   const layout = cleanLayout(report.layout) ?? (setup.id ? autoLayout(report.sheets, report.dashboardPicture, defaultShow) : emptyLayout());
   currentReport = { ...report, layout, options: report.options ?? (setup.id ? undefined : { title: report.name }) };
+  openSeq++;
   reportName = report.name;
   const missing = contentsOf(layout).sheets.filter((n) => !dashboard!.worksheets.some((w) => w.name === n));
   if (missing.length) toast('warn', 'Some visuals are no longer on this dashboard', missing.join(', '));
@@ -1071,8 +1073,27 @@ async function leaveReport(next: () => void): Promise<void> {
   next();
 }
 
+/**
+ * Saves and kept files still on their way to the store. Save as… and Rename wait for them: one
+ * landing after the open report changed would go to the wrong report, or undo the new name.
+ */
+const storeWork = new Set<Promise<unknown>>();
+function tracked<T>(work: Promise<T>): Promise<T> {
+  storeWork.add(work);
+  void work.catch(() => undefined).finally(() => storeWork.delete(work));
+  return work;
+}
+async function storeSettled(): Promise<void> {
+  while (storeWork.size) await Promise.allSettled([...storeWork]);
+}
+/** Counts the reports opened (and the panel opened without one): a report opened meanwhile is another one. */
+let openSeq = 0;
+
 /** Save the open report now (the builder's bar shows how it went). */
-async function saveNow(): Promise<boolean> {
+function saveNow(): Promise<boolean> {
+  return tracked(saveOpenReport());
+}
+async function saveOpenReport(): Promise<boolean> {
   clearTimeout(saveTimer);
   const report = reportNow();
   if (!report) return false;
@@ -1091,8 +1112,9 @@ async function saveNow(): Promise<boolean> {
     workbookSaveHint();
     return true;
   } catch (err) {
+    log(`Report "${report.name}" not saved: ${errorText(err)}`, 'warn');
+    if (!currentReport || currentReport.id !== report.id || currentReport.name !== report.name) return false; // another report is open now
     dirty = true;
-    log(`Report not saved: ${errorText(err)}`, 'warn');
     builder?.saveState('error', err instanceof StoreOffline ? err.message : errorText(err));
     return false;
   }
@@ -1115,20 +1137,23 @@ function applySaved(saved: SavedReport, sent: ReportSetup): boolean {
  * as it was last saved. Not copied: its exported files and schedules. Throws NameTaken.
  */
 async function saveAsCopy(name: string): Promise<void> {
+  if (busy) throw new Error('An export is running: Save as… once it has finished.');
+  await storeSettled();
   const now = reportNow();
   if (!now || !currentReport || !dashboard) throw new Error('No report is open.');
   clearTimeout(saveTimer);
   const from = currentReport;
+  const seq = openSeq;
   const wasDirty = dirty;
   dirty = false; // a change made while saving marks it again
   let saved: SavedReport;
   try {
-    saved = await duplicateReport({ ...now, dashboard: dashboard.name }, name);
+    saved = await tracked(duplicateReport({ ...now, dashboard: dashboard.name }, name));
   } catch (err) {
     dirty = wasDirty || dirty;
     throw err;
   }
-  if (!currentReport || currentReport.id !== from.id) return; // another report was opened meanwhile
+  if (!currentReport || openSeq !== seq) throw new Error(`Saved as “${saved.name}”, but another report was opened meanwhile: find the copy in Saved reports.`);
   // the copy is the open report now: its pages and options as they are NOW
   currentReport = { ...saved, layout: currentReport.layout ?? saved.layout, options: retitled(currentReport.options, from.name, saved.name) };
   reportName = saved.name;
@@ -1143,10 +1168,13 @@ async function saveAsCopy(name: string): Promise<void> {
  * schedules); changes not saved yet stay unsaved. A report never saved just takes the name.
  */
 async function renameOpen(name: string): Promise<void> {
-  if (!currentReport) return;
+  if (busy) throw new Error('An export is running: rename the report once it has finished.');
+  await storeSettled();
+  if (!currentReport) throw new Error('No report is open.');
   const from = currentReport;
-  const saved = from.id ? await renameReport(from.id, name) : undefined;
-  if (!currentReport || currentReport.id !== from.id) return; // another report was opened meanwhile
+  const seq = openSeq;
+  const saved = from.id ? await tracked(renameReport(from.id, name)) : undefined;
+  if (!currentReport || openSeq !== seq) return; // another report was opened meanwhile (the saved one is renamed)
   const next = saved?.name ?? name.replace(/\s+/g, ' ').trim().slice(0, 120);
   currentReport = {
     ...currentReport,
@@ -1539,7 +1567,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
       log(`${label} "${fileName}": ${summary}, laid out as in the builder, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
       toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
       addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary });
-      void keepWithReport(format, produced);
+      void tracked(keepWithReport(format, produced));
       setStatus('Ready', 'ok');
       return;
     }
@@ -1620,7 +1648,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
     log(`${label} "${fileName}": ${summary}, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
     toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
     addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary: summary.split('. ')[0] });
-    void keepWithReport(format, produced);
+    void tracked(keepWithReport(format, produced));
     const warn = issues.find((i) => i.level === 'warn');
     if (warn) toast('warn', 'Worth a look', warn.message);
     setStatus('Ready', 'ok');

@@ -369,6 +369,9 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     draw();
     msgEl.hidden = false;
     msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span>`;
+    // a narrow window shows only the tick: the words stay as its tooltip and for screen readers
+    msgEl.title = text;
+    msgEl.setAttribute('aria-label', text);
   };
   nameBtn.addEventListener('click', () => {
     const from = host.reportName();
@@ -1871,13 +1874,15 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       const error = m.querySelector<HTMLElement>('.bd-name-error')!;
       const ok = m.querySelector<HTMLButtonElement>('button[type="submit"]')!;
       const cancel = m.querySelector<HTMLButtonElement>('[data-a="cancel"]')!;
-      // Save as…: the open report's own name is taken too (the copy is another report)
-      let taken = new Set<string>(o.copyOf ? [sameName(o.copyOf)] : []);
+      // Save as…: the open report's own name is taken too (the copy is another report).
+      // Compared names → the report's name as written (the message names it)
+      const taken = new Map<string, string>(o.copyOf ? [[sameName(o.copyOf), o.copyOf]] : []);
       let running = false;
       const clean = () => input.value.replace(/\s+/g, ' ').trim();
       const check = () => {
         const name = clean();
-        const why = !name ? '' : taken.has(sameName(name)) ? `A report called “${name}” already exists. Choose another name.` : '';
+        const other = name ? taken.get(sameName(name)) : undefined;
+        const why = other ? `A report called “${other}” already exists. Choose another name.` : '';
         error.textContent = why;
         error.hidden = !why;
         input.classList.toggle('bad', !!why);
@@ -1885,7 +1890,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
         ok.disabled = running || !name || !!why || name === o.own;
       };
       let typed = false;
-      input.value = o.copyOf ? copyName(o.value, taken) : o.value;
+      input.value = o.copyOf ? copyName(o.value, taken.values()) : o.value;
       const finish = (name?: string) => {
         if (running && name === undefined) return; // saving: wait for it
         m.remove();
@@ -1929,10 +1934,10 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       check();
       void (host.otherNames?.() ?? Promise.resolve([]))
         .then((names) => {
-          taken = new Set([...taken, ...names.map(sameName)]);
+          for (const n of names) taken.set(sameName(n), n);
           // the suggested copy name was taken: the next free one
-          if (o.copyOf && !typed && m.isConnected) {
-            input.value = copyName(o.value, taken);
+          if (o.copyOf && !typed && !running && m.isConnected) {
+            input.value = copyName(o.value, taken.values());
             input.select();
           }
           if (m.isConnected && !running) check();
@@ -2013,6 +2018,8 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     },
     exported(text) {
       msgEl.hidden = false;
+      msgEl.title = text;
+      msgEl.removeAttribute('aria-label');
       msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span><button type="button" class="bd-link" data-act="msg-schedule">Schedule it</button><button type="button" class="bd-link" data-act="msg-saved">See in Saved reports</button>`;
       msgEl.querySelector('[data-act="msg-schedule"]')!.addEventListener('click', () => host.schedule());
       msgEl.querySelector('[data-act="msg-saved"]')!.addEventListener('click', () => host.done());
