@@ -228,6 +228,23 @@ body.panel .bd-ftools .bd-swatch { width: 20px; height: 20px; }
 body.panel .bd-dialog .bd-btn { min-height: 36px; padding: 0 14px; }
 body.panel .bd-dialog .bd-btn.primary { background: var(--pp-navy); border-color: var(--pp-navy); color: #fff; }
 
+/* ---------- the report's name (click: rename) and Save as… ---------- */
+body.panel .bd-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 34%; min-height: 32px; padding: 0 8px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--pp-navy); font-weight: 700; font-size: 13.5px; flex-shrink: 1; }
+body.panel .bd-name:hover:not(:disabled) { border-color: #cdd7e4; background: #f6f9fc; }
+.bd-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-name svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.bd-name svg:last-child { width: 13px; height: 13px; color: var(--pp-muted); opacity: 0; transition: opacity 0.12s; }
+.bd-name:hover svg:last-child, .bd-name:focus-visible svg:last-child { opacity: 1; }
+.bd-name[hidden] { display: none; }
+.bd-foot .bd-btn[hidden] { display: none; }
+.bd-name-dialog { display: flex; flex-direction: column; }
+.bd-name-dialog .bd-f { margin: 0 0 4px; }
+body.panel .bd-name-dialog input[type='text'] { min-height: 36px; font-size: 14px; }
+body.panel .bd-name-dialog input.bad { border-color: #c0362c; }
+.bd-dialog .bd-name-error { margin: 4px 0 0; color: #c0362c; font-size: 12.5px; }
+.bd-name-dialog .bd-dialog-actions { margin-top: 16px; }
+.bd-name-dialog button:disabled { opacity: 0.55; cursor: default; }
+
 /* a Tableau text / highlight table in a block: the page's text size (it sets its own inline) */
 .bd-block-body .preview-chart table { font-size: calc(7.5px * var(--s)) !important; margin: 0 !important; }
 .bd-block-body .preview-chart table th, .bd-block-body .preview-chart table td { padding: calc(2px * var(--s)) calc(5px * var(--s)) !important; line-height: 1.15; }

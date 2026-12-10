@@ -5,7 +5,7 @@
 
 import './builder.css';
 import type { SheetChart } from '../charts/model';
-import { GRID_COLS, GRID_ROWS, type LayoutBlock, type LayoutPage, type Orientation, type PageSize, type ReportLayout, type ReportOptions, type ShowAs } from '../app/store';
+import { copyName, GRID_COLS, GRID_ROWS, sameName, type LayoutBlock, type LayoutPage, type Orientation, type PageSize, type ReportLayout, type ReportOptions, type ShowAs } from '../app/store';
 import type { SheetData } from '../tableau/sheets';
 import { chartPreview, gridPreview } from '../ui/preview';
 import { GAP_PT, HEAD_PT, linesThatFit } from '../export/placed';
@@ -64,6 +64,15 @@ export interface BuilderHost {
   setListing?(listing: Listing): Promise<void>;
   /** "Save": save the report now */
   save(): void;
+  /** the names of the other saved reports (a report's name must differ from theirs) */
+  otherNames?(): Promise<string[]>;
+  /**
+   * "Save as…": a copy of the report as it is now (unsaved changes too) saved with this name; the
+   * builder goes on with the copy, the original stays as last saved. Throws why not (NameTaken …).
+   */
+  saveAs?(name: string): Promise<void>;
+  /** "Rename": the open report's new name (its saved version is renamed). Throws why not. */
+  rename?(name: string): Promise<void>;
   /** "Done": save now, then the Saved reports page */
   done(): void;
   /** "Schedule this report": save now, then the Schedule form for it */
@@ -96,6 +105,9 @@ const ICON = {
   alignRight: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M10 10.5h10M4 15h16M10 19.5h10"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11.5" height="12" rx="1.5"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5.5A1.5 1.5 0 0 0 4 5v9.5A1.5 1.5 0 0 0 5.5 16h3"/></svg>',
   warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17v.2"/></svg>',
   settings: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>',
 };
@@ -273,10 +285,12 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       </div>
       <aside class="bd-inspector" aria-label="Selected visual"></aside>
       <footer class="bd-foot">
+        <button type="button" class="bd-name" data-act="rename" title="Rename this report">${ICON.file}<b></b>${ICON.edit}</button>
         <span class="bd-save" data-state="saved" role="status" aria-live="polite"></span>
         <span class="bd-msg" aria-live="polite" hidden></span>
         <span class="bd-foot-gap"></span>
         <button type="button" class="bd-btn" data-act="save" hidden>Save</button>
+        <button type="button" class="bd-btn" data-act="saveas" title="Save a copy of this report under another name, and go on working on the copy">${ICON.copy} Save as…</button>
         <button type="button" class="bd-btn" data-act="schedule">${ICON.calendar} Schedule this report</button>
         <button type="button" class="bd-btn primary" data-act="done">${ICON.check} Save &amp; close</button>
       </footer>
@@ -338,6 +352,46 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   showSave('saved');
   const tick = window.setInterval(() => saveEl.dataset.state === 'saved' && root.isConnected && showSave('saved'), 60000);
   root.querySelector('[data-act="done"]')!.addEventListener('click', () => host.done());
+  // the report's name (click: rename it) and Save as…
+  const nameBtn = root.querySelector<HTMLButtonElement>('[data-act="rename"]')!;
+  const saveAsBtn = root.querySelector<HTMLButtonElement>('[data-act="saveas"]')!;
+  const showName = () => {
+    const name = host.reportName();
+    nameBtn.querySelector('b')!.textContent = name;
+    nameBtn.setAttribute('aria-label', `Rename the report “${name}”`);
+  };
+  showName();
+  nameBtn.hidden = !host.rename;
+  saveAsBtn.hidden = !host.saveAs;
+  /** After Save as… or a rename: the name, the cover's title and the Report panel follow. */
+  const renamed = (text: string) => {
+    showName();
+    draw();
+    msgEl.hidden = false;
+    msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span>`;
+  };
+  nameBtn.addEventListener('click', () => {
+    const from = host.reportName();
+    void askName({
+      title: 'Rename report',
+      text: 'The saved report and its schedules take the new name. Exported files keep theirs.',
+      value: from,
+      own: from,
+      action: 'Rename',
+      run: (name) => host.rename!(name),
+    }).then((name) => name && renamed(`Renamed “${name}”`));
+  });
+  saveAsBtn.addEventListener('click', () => {
+    const from = host.reportName();
+    void askName({
+      title: 'Save as a new report',
+      text: `A copy of “${from}” as it is now, unsaved changes included, saved under a new name. You go on working on the copy; “${from}” stays as it was last saved. Exported files and schedules aren't copied.`,
+      value: from,
+      copyOf: from,
+      action: 'Save copy',
+      run: (name) => host.saveAs!(name),
+    }).then((name) => name && renamed(`Saved as “${name}”: you're working on it now. “${from}” is unchanged.`));
+  });
   root.querySelector('[data-act="schedule"]')!.addEventListener('click', () => host.schedule());
   const ZOOM_KEY = 'pixelprint.builder.zoom';
   try {
@@ -1790,6 +1844,101 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const watch = new MutationObserver(() => fit() && watch.disconnect());
     watch.observe(body, { childList: true, subtree: true });
   };
+
+  // ---------------------------------------------------------------- the report's name
+
+  /**
+   * Ask for a report name (Save as…, Rename): checked against the other saved reports as it's
+   * typed, then `run` with it. Resolves with the name once `run` succeeded, undefined if cancelled.
+   */
+  const askName = (o: { title: string; text: string; value: string; action: string; own?: string; copyOf?: string; run(name: string): Promise<void> }): Promise<string | undefined> =>
+    new Promise((resolve) => {
+      const m = document.createElement('div');
+      m.className = 'bd-modal';
+      m.innerHTML = `
+        <form class="bd-dialog bd-name-dialog" role="dialog" aria-modal="true" aria-labelledby="bd-name-title" novalidate>
+          <h3 id="bd-name-title">${esc(o.title)}</h3>
+          <p>${esc(o.text)}</p>
+          <label class="bd-f"><span>Report name</span><input type="text" maxlength="120" autocomplete="off" spellcheck="false" /></label>
+          <p class="bd-name-error" role="alert" hidden></p>
+          <div class="bd-dialog-actions">
+            <button type="button" class="bd-btn" data-a="cancel">Cancel</button>
+            <button type="submit" class="bd-btn primary">${esc(o.action)}</button>
+          </div>
+        </form>`;
+      const form = m.querySelector('form')!;
+      const input = m.querySelector('input')!;
+      const error = m.querySelector<HTMLElement>('.bd-name-error')!;
+      const ok = m.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      const cancel = m.querySelector<HTMLButtonElement>('[data-a="cancel"]')!;
+      // Save as…: the open report's own name is taken too (the copy is another report)
+      let taken = new Set<string>(o.copyOf ? [sameName(o.copyOf)] : []);
+      let running = false;
+      const clean = () => input.value.replace(/\s+/g, ' ').trim();
+      const check = () => {
+        const name = clean();
+        const why = !name ? '' : taken.has(sameName(name)) ? `A report called “${name}” already exists. Choose another name.` : '';
+        error.textContent = why;
+        error.hidden = !why;
+        input.classList.toggle('bad', !!why);
+        // Rename to the same name: nothing to do
+        ok.disabled = running || !name || !!why || name === o.own;
+      };
+      let typed = false;
+      input.value = o.copyOf ? copyName(o.value, taken) : o.value;
+      const finish = (name?: string) => {
+        if (running && name === undefined) return; // saving: wait for it
+        m.remove();
+        document.removeEventListener('keydown', onKey);
+        resolve(name);
+      };
+      const onKey = (e: KeyboardEvent) => e.key === 'Escape' && finish();
+      document.addEventListener('keydown', onKey);
+      m.addEventListener('click', (e) => e.target === m && finish());
+      cancel.addEventListener('click', () => finish());
+      input.addEventListener('input', () => {
+        typed = true;
+        check();
+      });
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        check();
+        if (ok.disabled) return;
+        const name = clean();
+        running = true;
+        ok.disabled = cancel.disabled = input.disabled = true;
+        ok.textContent = 'Saving…';
+        try {
+          await o.run(name);
+          running = false;
+          finish(name);
+        } catch (err) {
+          running = false;
+          ok.textContent = o.action;
+          cancel.disabled = input.disabled = false;
+          error.textContent = err instanceof Error ? err.message : String(err);
+          error.hidden = false;
+          input.classList.add('bad');
+          ok.disabled = false;
+          input.focus();
+        }
+      });
+      document.body.appendChild(m);
+      input.focus();
+      input.select();
+      check();
+      void (host.otherNames?.() ?? Promise.resolve([]))
+        .then((names) => {
+          taken = new Set([...taken, ...names.map(sameName)]);
+          // the suggested copy name was taken: the next free one
+          if (o.copyOf && !typed && m.isConnected) {
+            input.value = copyName(o.value, taken);
+            input.select();
+          }
+          if (m.isConnected && !running) check();
+        })
+        .catch(() => undefined); // no list (the helper isn't running): the store checks when saving
+    });
 
   // ---------------------------------------------------------------- helpers
   const flash = (grid: HTMLElement, text: string) => {

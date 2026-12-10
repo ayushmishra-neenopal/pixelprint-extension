@@ -12,7 +12,7 @@ export type IconName =
   | 'dashboard'
   | 'x'
   | 'warn'
-  | 'clock' | 'resize' | 'minimize' | 'restore' | 'download' | 'bars' | 'mail' | 'arrow' | 'back' | 'info' | 'check' | 'file' | 'calendar' | 'layers' | 'logout' | 'edit' | 'table' | 'image' | 'panel' | 'home';
+  | 'clock' | 'resize' | 'minimize' | 'restore' | 'download' | 'bars' | 'mail' | 'arrow' | 'back' | 'info' | 'check' | 'file' | 'calendar' | 'layers' | 'logout' | 'edit' | 'copy' | 'table' | 'image' | 'panel' | 'home';
 const ICONS: Record<IconName, string> = {
   trash: '<path d="M4.5 6.5h15"/><path d="M9.5 6.5V4h5v2.5"/><path d="M6.5 6.5 7.5 20h9l1-13.5"/><path d="M10 10.5v6M14 10.5v6"/>',
   folder: '<path d="M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18z"/>',
@@ -40,6 +40,7 @@ const ICONS: Record<IconName, string> = {
   layers: '<path d="M12 3 21 7.5 12 12 3 7.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
   logout: '<path d="M10 4H5v16h5"/><path d="m15 8 4 4-4 4M19 12H9.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  copy: '<rect x="8.5" y="8.5" width="11.5" height="12" rx="1.5"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5.5A1.5 1.5 0 0 0 4 5v9.5A1.5 1.5 0 0 0 5.5 16h3"/>',
   table: '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10"/>',
   image: '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5.5-5 4 3.5 2.5-2 4 3.5"/>',
   panel: '<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 8.5h17"/><path d="M7 12.5h10M7 16h6"/>',

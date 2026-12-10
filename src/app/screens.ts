@@ -4,13 +4,17 @@
 import './screens.css';
 import { esc, svg, type IconName } from './kit';
 import {
+  copyName,
   deleteReport,
   deleteSchedule,
+  duplicateReport,
   fetchFile,
   listReports,
   listSchedules,
   ORIENTATIONS,
   PAGE_SIZES,
+  renameReport,
+  sameName,
   saveSchedule,
   StoreOffline,
   storeKind,
@@ -78,6 +82,90 @@ export interface SavedOptions {
   onCreate(): void;
 }
 
+/**
+ * Ask for a report name (Duplicate, Rename): checked as it's typed against the other reports'
+ * names, then `run` with it (and which button: `alt` is the second action, e.g. "Duplicate & open").
+ * Resolves once `run` succeeded (true) or the dialog was closed (false).
+ */
+function askName(
+  host: HTMLElement,
+  o: { title: string; text: string; value: string; taken: string[]; action: string; alt?: string; unchanged?: string; run(name: string, alt: boolean): Promise<void> },
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const modal = Object.assign(document.createElement('div'), { className: 'pe-modal' });
+    modal.innerHTML = `
+      <form class="pe-card pe-name-card" role="dialog" aria-modal="true" aria-labelledby="pe-ask-title" novalidate>
+        <h2 id="pe-ask-title">${esc(o.title)}</h2>
+        <p class="pe-sub">${esc(o.text)}</p>
+        <label class="pe-label" for="pe-ask-name">Report name</label>
+        <div class="pe-field">${svg('file')}<input class="pe-input" id="pe-ask-name" type="text" maxlength="120" autocomplete="off" spellcheck="false" /></div>
+        <p class="pe-error" role="alert" hidden></p>
+        <div class="pe-name-actions">
+          <button type="button" class="pe-btn" data-cancel>Cancel</button>
+          ${o.alt ? `<button type="button" class="pe-btn" data-alt>${esc(o.alt)}</button>` : ''}
+          <button type="submit" class="pe-btn primary">${esc(o.action)}</button>
+        </div>
+      </form>`;
+    const form = modal.querySelector('form')!;
+    const input = modal.querySelector<HTMLInputElement>('input')!;
+    const error = modal.querySelector<HTMLElement>('.pe-error')!;
+    const buttons = [...modal.querySelectorAll<HTMLButtonElement>('button')];
+    const actions = buttons.filter((b) => !b.hasAttribute('data-cancel'));
+    const taken = new Set(o.taken.map(sameName));
+    let running = false;
+    const clean = () => input.value.replace(/\s+/g, ' ').trim();
+    const check = () => {
+      const name = clean();
+      const why = name && taken.has(sameName(name)) ? `A report called “${name}” already exists. Choose another name.` : '';
+      error.textContent = why;
+      error.hidden = !why;
+      input.classList.toggle('bad', !!why);
+      for (const b of actions) b.disabled = running || !name || !!why || name === o.unchanged;
+    };
+    const close = (done: boolean) => {
+      if (running && !done) return;
+      modal.remove();
+      document.removeEventListener('keydown', onKey);
+      resolve(done);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close(false);
+    const go = async (alt: boolean) => {
+      check();
+      if (actions[0].disabled) return;
+      running = true;
+      buttons.forEach((b) => (b.disabled = true));
+      input.disabled = true;
+      try {
+        await o.run(clean(), alt);
+        running = false;
+        close(true);
+      } catch (err) {
+        running = false;
+        buttons.forEach((b) => (b.disabled = false));
+        input.disabled = false;
+        error.textContent = err instanceof Error ? err.message : String(err);
+        error.hidden = false;
+        input.classList.add('bad');
+        input.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    modal.addEventListener('click', (e) => e.target === modal && close(false));
+    modal.querySelector('[data-cancel]')!.addEventListener('click', () => close(false));
+    modal.querySelector('[data-alt]')?.addEventListener('click', () => void go(true));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void go(false);
+    });
+    input.addEventListener('input', check);
+    input.value = o.value;
+    host.appendChild(modal);
+    input.focus();
+    input.select();
+    check();
+  });
+}
+
 export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
   ctx.host.innerHTML = `
     ${ctx.bar('Saved reports')}
@@ -96,6 +184,17 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
   const search = host.querySelector<HTMLElement>('.pe-search')!;
   const input = search.querySelector('input')!;
   let reports: SavedReport[] = [];
+  /** the report just finished in the builder, or just copied or renamed here */
+  let highlight = o.highlight;
+
+  /** The list again from the store, the given report marked and in view. */
+  const reload = async (mark?: string) => {
+    reports = (await listReports()).reports;
+    highlight = mark ?? highlight;
+    search.hidden = reports.length < 4;
+    draw();
+    if (mark) host.querySelector(`.pe-saved[data-id="${CSS.escape(mark)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
 
   const draw = () => {
     const q = input.value.trim().toLowerCase();
@@ -109,17 +208,19 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
       ? shown
           .map(
             (r) => `
-      <article class="pe-saved${r.id === o.highlight ? ' just' : ''}" data-id="${esc(r.id)}">
+      <article class="pe-saved${r.id === highlight ? ' just' : ''}" data-id="${esc(r.id)}">
         <div class="pe-saved-main">
           <span class="pe-saved-icon">${svg('file')}</span>
           <div class="pe-saved-text">
-            <h3>${esc(r.name)}${r.id === o.highlight ? ' <span class="pe-status active">Just saved</span>' : ''}</h3>
+            <h3>${esc(r.name)}${r.id === highlight ? ' <span class="pe-status active">Just saved</span>' : ''}</h3>
             <p>${esc(describeSetup(r))}${r.dashboard ? ` · <span title="Dashboard">${esc(r.dashboard)}</span>` : ''}</p>
             <p class="pe-muted">Created by ${esc(nameOf(r.createdBy))} on ${esc(day(r.createdAt))}${r.updatedAt !== r.createdAt ? ` · updated ${esc(day(r.updatedAt))}` : ''}</p>
           </div>
           <div class="pe-saved-actions">
             <button type="button" class="pe-btn primary small" data-open>Open</button>
             <button type="button" class="pe-btn small" data-schedule>${svg('calendar')} Schedule</button>
+            <button type="button" class="pe-btn small" data-duplicate title="Make a copy of this report under another name">${svg('copy')} Duplicate</button>
+            <button type="button" class="pe-icon-btn dark neutral" data-rename title="Rename" aria-label="Rename ${esc(r.name)}">${svg('edit')}</button>
             <span class="pe-delete"><button type="button" class="pe-icon-btn dark" data-delete title="Delete" aria-label="Delete ${esc(r.name)}">${svg('trash')}</button></span>
           </div>
         </div>
@@ -141,6 +242,36 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
       const r = reports.find((x) => x.id === el.dataset.id)!;
       el.querySelector('[data-open]')!.addEventListener('click', () => void o.onOpen(r));
       el.querySelector('[data-schedule]')!.addEventListener('click', () => o.onSchedule(r));
+      el.querySelector('[data-duplicate]')!.addEventListener('click', () => {
+        const others = reports.map((x) => x.name);
+        void askName(host, {
+          title: 'Duplicate report',
+          text: `A copy of “${r.name}”: its pages, visuals, filters and settings, under a new name. Exported files and schedules stay with “${r.name}”.`,
+          value: copyName(r.name, others),
+          taken: others,
+          action: 'Duplicate',
+          alt: 'Duplicate & open',
+          run: async (name, open) => {
+            const copy = await duplicateReport(r, name);
+            if (open) return void (await o.onOpen(copy));
+            await reload(copy.id).catch(() => undefined);
+          },
+        });
+      });
+      el.querySelector('[data-rename]')!.addEventListener('click', () => {
+        void askName(host, {
+          title: 'Rename report',
+          text: 'Its schedules take the new name too. Files already exported keep their names.',
+          value: r.name,
+          unchanged: r.name,
+          taken: reports.filter((x) => x.id !== r.id).map((x) => x.name),
+          action: 'Rename',
+          run: async (name) => {
+            const renamed = await renameReport(r.id, name);
+            await reload(renamed.id).catch(() => undefined);
+          },
+        });
+      });
       el.querySelector('[data-delete]')!.addEventListener('click', () => {
         const slot = el.querySelector<HTMLElement>('.pe-delete')!;
         slot.innerHTML = `<span class="pe-confirm">Delete it and its files? <button type="button" class="pe-btn danger small" data-yes>Delete</button><button type="button" class="pe-btn small" data-no>Keep</button></span>`;

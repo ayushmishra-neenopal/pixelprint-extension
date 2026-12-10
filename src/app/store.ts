@@ -236,6 +236,68 @@ export async function fetchFile(id: string, name: string): Promise<Blob> {
   return response.blob();
 }
 
+// ---------------------------------------------------------------- copies and renames
+
+/**
+ * The report's options for its new name: a title that is still the old name (as Create report
+ * sets it) follows the name; a title of the person's own stays.
+ */
+export function retitled(options: ReportOptions | undefined, oldName: string, newName: string): ReportOptions | undefined {
+  if (!options || options.title === undefined || sameName(options.title) !== sameName(oldName)) return options;
+  return { ...options, title: newName };
+}
+
+/** "Sales (copy)", else "Sales (copy 2)" … : the first name no other report has. */
+export function copyName(name: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map(sameName));
+  const base = name.replace(/\s+\(copy(?: \d+)?\)$/i, '').trim() || 'Report';
+  for (let i = 1; ; i++) {
+    const next = `${base} (copy${i === 1 ? '' : ` ${i}`})`.slice(0, 120);
+    if (!used.has(sameName(next))) return next;
+  }
+}
+
+/**
+ * A new report with this name and everything else of `report` (pages, visuals, filters, options).
+ * Not its exported files or schedules: those stay with the report they were made from.
+ */
+export function copyOf(report: ReportSetup, name: string): ReportSetup {
+  return {
+    name,
+    dashboard: report.dashboard,
+    pageSize: report.pageSize,
+    orientation: report.orientation,
+    sheets: [...report.sheets],
+    dashboardPicture: report.dashboardPicture,
+    formats: [],
+    ...(report.layout ? { layout: structuredClone(report.layout) } : {}),
+    ...(report.options ? { options: retitled(structuredClone(report.options), report.name, name) } : {}),
+  };
+}
+
+/** Duplicate a saved report under a new name (NameTaken when another report has it). */
+export const duplicateReport = async (report: ReportSetup, name: string): Promise<SavedReport> => (await saveReport(copyOf(report, name))).report;
+
+/**
+ * Give a saved report a new name: its saved version (not edits still open in the builder) gets
+ * the name, a title that was the old name follows it, and its schedules say the new name.
+ */
+export async function renameReport(id: string, name: string): Promise<SavedReport> {
+  const saved = await getReport(id);
+  const { files: _files, ...setup } = saved;
+  const report = (await saveReport({ ...setup, name, options: retitled(setup.options, saved.name, name) })).report;
+  try {
+    const { schedules } = await listSchedules();
+    for (const s of schedules.filter((x) => x.reportId === id && x.name !== report.name)) {
+      const subject = s.subject === `${s.name} - Auto Delivery` ? `${report.name} - Auto Delivery` : s.subject;
+      await saveSchedule({ ...s, name: report.name, subject });
+    }
+  } catch (err) {
+    console.warn(`[PixelPrint] schedules of "${report.name}" still show its old name: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return report;
+}
+
 export const listSchedules = async (): Promise<{ schedules: Schedule[] }> => (ON_HELPER ? call('/api/schedules') : { schedules: await readList<Schedule>(SCHEDULES_KEY) });
 export const saveSchedule = async (s: Schedule): Promise<{ schedule: Schedule }> => (ON_HELPER ? call('/api/schedules', { json: s }) : scheduleInWorkbook(s));
 export async function deleteSchedule(id: string): Promise<{ ok: true }> {

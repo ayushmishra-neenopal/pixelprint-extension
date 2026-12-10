@@ -35,7 +35,7 @@ import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './ch
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
 import { captureSheet, forgetImages, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage } from './tableau/cleanDashboard';
-import { keepFile, NameTaken, saveReport, storeKind, StoreOffline, type FileFormat, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
+import { duplicateReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
 import { friendlyError, startProgress, toast } from './ui/feedback';
@@ -1032,6 +1032,9 @@ function showBuilder(layout: ReportLayout): void {
       log(`Listed filters and parameters saved (template revision ${next.revision}). Save the workbook to keep it`, 'ok');
     },
     save: () => void saveNow(),
+    otherNames: async () => (await listReports()).reports.filter((r) => r.id !== currentReport?.id).map((r) => r.name),
+    saveAs: (name) => saveAsCopy(name),
+    rename: (name) => renameOpen(name),
     // "Save & close": saved without asking, then the Saved reports page
     done: () =>
       void (async () => {
@@ -1078,8 +1081,12 @@ async function saveNow(): Promise<boolean> {
   builder?.saveState('saving');
   try {
     const saved = (await saveReport(report)).report;
-    // the store's dates and files; the pages and options as they are NOW (edits made while saving stay)
-    currentReport = { ...saved, layout: currentReport?.layout ?? report.layout, options: currentReport?.options ?? report.options };
+    if (!applySaved(saved, report)) {
+      // renamed while saving (this save may have kept the old name): the next save puts it right;
+      // saved as another report meanwhile: that one is open now, its bar says how it went
+      if (currentReport && currentReport.id === report.id) markDirty();
+      return true;
+    }
     builder?.saveState(dirty ? 'dirty' : 'saved');
     workbookSaveHint();
     return true;
@@ -1089,6 +1096,69 @@ async function saveNow(): Promise<boolean> {
     builder?.saveState('error', err instanceof StoreOffline ? err.message : errorText(err));
     return false;
   }
+}
+
+/**
+ * A save came back: the open report takes the store's dates and files, and keeps its pages,
+ * options and name as they are NOW (edits made while saving stay). False when the report that
+ * was saved is no longer the one open (Save as… or a rename finished meanwhile): nothing changes.
+ */
+function applySaved(saved: SavedReport, sent: ReportSetup): boolean {
+  if (!currentReport || currentReport.id !== sent.id || currentReport.name !== sent.name) return false;
+  currentReport = { ...saved, layout: currentReport.layout ?? sent.layout, options: currentReport.options ?? sent.options };
+  return true;
+}
+
+/**
+ * "Save as…": the report as it is now (unsaved changes included) becomes a new saved report with
+ * this name, and the builder goes on with it, like Save As in Word. The report it came from stays
+ * as it was last saved. Not copied: its exported files and schedules. Throws NameTaken.
+ */
+async function saveAsCopy(name: string): Promise<void> {
+  const now = reportNow();
+  if (!now || !currentReport || !dashboard) throw new Error('No report is open.');
+  clearTimeout(saveTimer);
+  const from = currentReport;
+  const wasDirty = dirty;
+  dirty = false; // a change made while saving marks it again
+  let saved: SavedReport;
+  try {
+    saved = await duplicateReport({ ...now, dashboard: dashboard.name }, name);
+  } catch (err) {
+    dirty = wasDirty || dirty;
+    throw err;
+  }
+  if (!currentReport || currentReport.id !== from.id) return; // another report was opened meanwhile
+  // the copy is the open report now: its pages and options as they are NOW
+  currentReport = { ...saved, layout: currentReport.layout ?? saved.layout, options: retitled(currentReport.options, from.name, saved.name) };
+  reportName = saved.name;
+  builder?.saveState(dirty ? 'dirty' : 'saved');
+  updateReportLine();
+  log(`"${from.name}" saved as "${saved.name}" (${saved.id}); "${from.name}" stays as it was last saved`, 'ok');
+  workbookSaveHint();
+}
+
+/**
+ * "Rename": the open report gets a new name. Its saved version is renamed in the store (with its
+ * schedules); changes not saved yet stay unsaved. A report never saved just takes the name.
+ */
+async function renameOpen(name: string): Promise<void> {
+  if (!currentReport) return;
+  const from = currentReport;
+  const saved = from.id ? await renameReport(from.id, name) : undefined;
+  if (!currentReport || currentReport.id !== from.id) return; // another report was opened meanwhile
+  const next = saved?.name ?? name.replace(/\s+/g, ' ').trim().slice(0, 120);
+  currentReport = {
+    ...currentReport,
+    name: next,
+    options: retitled(currentReport.options, from.name, next),
+    ...(saved ? { updatedAt: saved.updatedAt, updatedBy: saved.updatedBy } : {}),
+  } as ReportSetup;
+  reportName = next;
+  updateReportLine();
+  if (!from.id) markDirty();
+  log(`Report "${from.name}" renamed "${next}"`, 'ok');
+  if (saved) workbookSaveHint();
 }
 
 /**
@@ -1353,7 +1423,7 @@ async function keepWithReport(format: ReportFormat, file: { data: BlobPart; name
     await keepFile(report.id, file.name, data);
     dirty = false; // exporting saves the report
     const saved = (await saveReport(report)).report;
-    currentReport = { ...saved, layout: currentReport?.layout ?? report.layout, options: currentReport?.options ?? report.options };
+    applySaved(saved, report);
     log(`"${file.name}" kept with the saved report "${report.name}"`, 'ok');
     builder?.saveState(dirty ? 'dirty' : 'saved');
     builder?.exported(`${label} exported and kept with "${report.name}"`);
