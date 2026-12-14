@@ -388,8 +388,11 @@ body.panel .bd-color input[type='color'] { width: 44px; height: 30px; padding: 2
 .bd-filter { display: flex; align-items: flex-start; gap: 4px; flex-wrap: wrap; }
 body.panel .bd-filter-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-height: 0; padding: 6px 8px; border: 1px solid #d5dee9; border-radius: 8px; background: #f4f7fb; color: var(--pp-ink); text-align: left; font-weight: 400; }
 body.panel .bd-filter-text:hover { border-color: var(--pp-blue); background: var(--pp-blue-soft); }
-.bd-filter-text b { font-size: 12px; color: var(--pp-navy); }
-.bd-filter-text span { font-size: 12px; overflow-wrap: anywhere; }
+/* the card is a button (buttons don't wrap): its lines wrap inside the panel; a long list of values shows two lines (all of them in the tooltip) */
+body.panel .bd-filter-text { white-space: normal; }
+.bd-filter-text > * { max-width: 100%; }
+.bd-filter-text b { font-size: 12px; color: var(--pp-navy); overflow-wrap: anywhere; }
+.bd-filter-text span { font-size: 12px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .bd-filter-text small { font-size: 11px; color: var(--pp-muted); }
 body.panel .bd-filter-x { flex: none; width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; background: transparent; color: #8a9bb0; font-size: 17px; line-height: 1; border-radius: 6px; }
 body.panel .bd-filter-x:hover { background: #fdecea; color: #c0362c; }

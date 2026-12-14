@@ -38,7 +38,7 @@ export function filterPanel(o: FilterPanelOptions): HTMLElement {
       const line = document.createElement('div');
       line.className = 'bd-filter';
       const reach = o.visuals && field ? `<small>${field.sheets.length === o.visuals ? 'all visuals' : `${field.sheets.length} of ${o.visuals} visuals`}</small>` : '';
-      line.innerHTML = `<button type="button" class="bd-filter-text" title="Change this filter"><b>${esc(field?.label ?? cleanColumnName(f.field))}</b><span>${esc(describeValue(f))}</span>${reach}</button><button type="button" class="bd-filter-x" title="Remove this filter" aria-label="Remove this filter">×</button>`;
+      line.innerHTML = `<button type="button" class="bd-filter-text" title="Change this filter"><b>${esc(field?.label ?? cleanColumnName(f.field))}</b><span title="${esc(describeValue(f))}">${esc(describeValue(f))}</span>${reach}</button><button type="button" class="bd-filter-x" title="Remove this filter" aria-label="Remove this filter">×</button>`;
       if (!field) line.insertAdjacentHTML('beforeend', '<small class="bd-filter-warn">No visual here has this field.</small>');
       line.querySelector('.bd-filter-text')!.addEventListener('click', () => {
         editing = i;
