@@ -191,6 +191,17 @@ body .pp-entry .pe-act:hover:not(:disabled) { background: var(--act-hover-bg); b
 .pe-file-name { grid-area: name; font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-file-meta { grid-area: meta; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-file-when { grid-area: when; font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* a file kept with a saved report: the row is a button that downloads it again ("Download" shows in place of the time on hover) */
+.pp-entry button.pe-file { width: 100%; min-height: 0; gap: 0 12px; border: 0; border-bottom: 1px solid #edf1f6; border-radius: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; justify-content: stretch; white-space: normal; }
+.pp-entry button.pe-file:last-child { border-bottom: 0; }
+body .pp-entry button.pe-file:hover:not(:disabled) { background: #f3f7fd; border-color: #edf1f6; }
+.pp-entry button.pe-file:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.pp-entry button.pe-file:disabled { opacity: 1; cursor: progress; }
+.pe-file-when .dl { display: none; align-items: center; gap: 5px; color: var(--blue-2); font-weight: 600; }
+.pe-file-when .dl svg { width: 15px; height: 15px; }
+.pp-entry button.pe-file:hover .pe-file-when .t, .pp-entry button.pe-file:focus-visible .pe-file-when .t { display: none; }
+.pp-entry button.pe-file:hover .pe-file-when .dl, .pp-entry button.pe-file:focus-visible .pe-file-when .dl { display: inline-flex; }
+.pp-entry button.pe-file.bad .pe-file-meta { color: var(--err); white-space: normal; }
 .pe-recent-empty { display: flex; align-items: center; justify-content: center; gap: 10px; height: 100%; min-height: 80px; margin: 0; padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
 
 /* a thin strip, or minimized: one navy line (no recent files, no resize menu) */

@@ -7,7 +7,7 @@ import './entry.css';
 
 import { esc, logo, svg, type IconName } from './kit';
 import { renderSaved, renderSchedules, type ScreenContext } from './screens';
-import { listReports, ORIENTATIONS, PAGE_SIZES, sameName, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
+import { fetchFile, listReports, ORIENTATIONS, StoreOffline, PAGE_SIZES, sameName, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
 
 const KEY = 'pixelprint.signedIn'; // this browser session only (UI convenience)
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -436,6 +436,9 @@ export interface RecentFile {
   format: QuickFormat;
   at: string; // ISO time
   summary?: string; // e.g. "3 pages, 120 KB"
+  /** the saved report the file is kept with (absent: not kept, e.g. the report wasn't saved): a click downloads it again */
+  reportId?: string;
+  reportName?: string;
 }
 const RECENT_KEY = 'pixelprint.recent';
 const RECENT_MAX = 20;
@@ -486,16 +489,50 @@ function renderRecent(): void {
     return;
   }
   list.innerHTML = files
-    .map((f) => {
+    .map((f, i) => {
       const look = FORMAT_LOOK[f.format] ?? FORMAT_LOOK.pdf;
-      return `<div class="pe-file" title="${esc(f.name)}">
+      const kept = !!f.reportId;
+      const tag = kept ? 'button' : 'div';
+      const from = kept ? ` · ${esc(f.reportName ?? 'saved report')}` : '';
+      const title = kept ? `Download ${f.name} again` : `${f.name}\nNot kept with a saved report: look in your Downloads folder.`;
+      return `<${tag} ${kept ? `type="button" data-recent="${i}"` : ''} title="${esc(title)}" class="pe-file${kept ? ' kept' : ''}">
         <span class="pe-file-badge" style="background:${look.color}">${look.label === 'PowerPoint' ? 'PPT' : look.label === 'Excel' ? 'XLS' : look.label === 'Word' ? 'DOC' : look.label}</span>
         <span class="pe-file-name">${esc(f.name)}</span>
-        <span class="pe-file-meta">${esc(look.label)}${f.summary ? ` · ${esc(f.summary)}` : ''}</span>
-        <span class="pe-file-when">${esc(when(f.at))}</span>
-      </div>`;
+        <span class="pe-file-meta">${esc(look.label)}${f.summary ? ` · ${esc(f.summary)}` : ''}${from}</span>
+        <span class="pe-file-when"><span class="t">${esc(when(f.at))}</span>${kept ? `<span class="dl">${svg('download')} Download</span>` : ''}</span>
+      </${tag}>`;
     })
     .join('');
+  for (const row of list.querySelectorAll<HTMLButtonElement>('[data-recent]')) {
+    const f = files[Number(row.dataset.recent)];
+    row.addEventListener('click', () => void downloadRecent(row, f));
+  }
+}
+
+/** A recent file, downloaded again from where it's kept (the saved report's folder, or this browser). */
+async function downloadRecent(row: HTMLButtonElement, f: RecentFile): Promise<void> {
+  if (row.disabled) return;
+  row.disabled = true;
+  row.classList.remove('bad');
+  const meta = row.querySelector<HTMLElement>('.pe-file-meta')!;
+  const was = meta.innerHTML;
+  meta.textContent = 'Getting the file…';
+  try {
+    const blob = await fetchFile(f.reportId!, f.name);
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: f.name, rel: 'noopener' });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    meta.innerHTML = was;
+  } catch (err) {
+    row.classList.add('bad');
+    const why = err instanceof StoreOffline ? err.message : 'It’s no longer kept: its report was deleted, or the file was kept in another browser.';
+    meta.textContent = `Couldn’t download it. ${why}`;
+    row.title = meta.textContent;
+  } finally {
+    row.disabled = false;
+  }
 }
 
 // ---------- the backend plugs in here (dummy for now) ----------

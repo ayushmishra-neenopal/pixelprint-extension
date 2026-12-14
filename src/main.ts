@@ -1439,6 +1439,11 @@ function reportNow(format?: FileFormat): ReportSetup | undefined {
 }
 
 /** After an export: the file goes into the saved report's folder, and the report keeps its latest settings. */
+/** For the recent files: the saved report an export is kept with, so the file can be downloaded again from the list. */
+function keptIn(): { reportId?: string; reportName?: string } {
+  return currentReport?.id ? { reportId: currentReport.id, reportName: currentReport.name } : {};
+}
+
 async function keepWithReport(format: ReportFormat, file: { data: BlobPart; name: string } | undefined): Promise<void> {
   const report = reportNow(format);
   const label = FORMATS[format].label;
@@ -1566,7 +1571,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
       const ms = Math.round(performance.now() - started);
       log(`${label} "${fileName}": ${summary}, laid out as in the builder, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
       toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
-      addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary });
+      addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary, ...(produced ? keptIn() : {}) });
       void tracked(keepWithReport(format, produced));
       setStatus('Ready', 'ok');
       return;
@@ -1647,7 +1652,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
     const ms = Math.round(performance.now() - started);
     log(`${label} "${fileName}": ${summary}, ${rows.toLocaleString()} rows, ${ms} ms`, 'ok');
     toast('ok', `${label} exported`, `${summary}. Look in your downloads.`);
-    addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary: summary.split('. ')[0] });
+    addRecentFile({ name: fileName, format, at: new Date().toISOString(), summary: summary.split('. ')[0], ...(produced ? keptIn() : {}) });
     void tracked(keepWithReport(format, produced));
     const warn = issues.find((i) => i.level === 'warn');
     if (warn) toast('warn', 'Worth a look', warn.message);
