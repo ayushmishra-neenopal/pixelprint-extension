@@ -49,6 +49,9 @@ html.pe-open .toasts { z-index: 70; }
 .pe-user .email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .pe-icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #dfe9f7; cursor: pointer; }
 .pe-icon-btn:hover { background: rgba(255, 255, 255, 0.12); }
+/* theme.css gives every panel button a near-white hover (body.panel button:hover); these buttons sit on navy or are navy, so their own hover wins */
+body .pp-entry .pe-icon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+body .pp-entry .pe-act:hover:not(:disabled) { background: var(--act-hover-bg); border-color: var(--act-hover-line); }
 
 /* ---------- buttons, fields ---------- */
 .pe-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 9px; border: 1px solid var(--line); background: #fff; color: var(--ink); font-weight: 600; font-size: 15px; cursor: pointer; transition: background 0.12s, border-color 0.12s, transform 0.06s; }
@@ -140,15 +143,17 @@ html.pe-open .toasts { z-index: 70; }
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(16, 35, 64, 0.05), 0 6px 18px rgba(16, 35, 64, 0.06);
   transition: transform 0.12s, box-shadow 0.12s, border-color 0.12s;
+  white-space: normal; /* buttons don't wrap by default (style.css): the line under the name wraps instead of being cut */
 }
-.pe-act:hover { transform: translateY(-1px); border-color: #b8d2f5; box-shadow: 0 10px 24px rgba(16, 35, 64, 0.12); }
+.pe-act { --act-hover-bg: #fff; --act-hover-line: #b8d2f5; }
+.pe-act:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(16, 35, 64, 0.12); }
 .pe-act:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .pe-act .ai { display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; background: #e7f0fd; color: var(--blue-2); flex: none; }
 .pe-act .ai svg { width: 22px; height: 22px; }
 .pe-act .at { display: flex; flex-direction: column; min-width: 0; }
 .pe-act .at b { font-size: 15px; }
-.pe-act .at small { color: var(--muted); font-size: 12.5px; line-height: 1.35; overflow-wrap: anywhere; }
-.pe-act.lead { background: var(--navy); border-color: var(--navy); color: #fff; }
+.pe-act .at small { color: var(--muted); font-size: 12.5px; line-height: 1.35; overflow-wrap: break-word; }
+.pe-act.lead { background: var(--navy); border-color: var(--navy); color: #fff; --act-hover-bg: var(--navy-2); --act-hover-line: var(--navy-2); }
 .pe-act.lead .ai { background: rgba(255, 255, 255, 0.14); color: #fff; }
 .pe-act.lead .at small { color: #c9d8ec; }
 
@@ -200,7 +205,9 @@ html.pe-open .toasts { z-index: 70; }
 .pe-tools.mini .pe-size, .pe-tools.mini .pe-recent { display: none; }
 .pe-tools.mini .pe-acts { display: flex; gap: 6px; padding: 0; margin: 0; flex: 1; min-width: 0; max-width: none; }
 .pe-tools.mini .pe-act { width: auto; padding: 6px 12px; border-radius: 8px; gap: 7px; box-shadow: none; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.18); color: #fff; }
-.pe-tools.mini .pe-act:hover { transform: none; background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.3); box-shadow: none; }
+.pe-tools.mini .pe-act { --act-hover-bg: rgba(255, 255, 255, 0.16); --act-hover-line: rgba(255, 255, 255, 0.3); }
+.pe-tools.mini .pe-act.lead { --act-hover-bg: var(--blue-2); --act-hover-line: var(--blue-2); }
+.pe-tools.mini .pe-act:hover { transform: none; box-shadow: none; }
 .pe-tools.mini .pe-act.lead { background: var(--blue); border-color: var(--blue); }
 .pe-tools.mini .pe-act .ai { width: auto; height: auto; background: none; color: inherit; }
 .pe-tools.mini .pe-act .ai svg { width: 17px; height: 17px; }
@@ -218,12 +225,22 @@ html.pe-open .toasts { z-index: 70; }
   .pe-tools .pe-size, .pe-tools .pe-recent { display: none; }
   .pe-tools .pe-acts { display: flex; gap: 6px; padding: 0; margin: 0; flex: 1; min-width: 0; max-width: none; }
   .pe-tools .pe-act { width: auto; padding: 6px 12px; border-radius: 8px; gap: 7px; box-shadow: none; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.18); color: #fff; }
-  .pe-tools .pe-act:hover { transform: none; background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.3); box-shadow: none; }
+  .pe-tools .pe-act { --act-hover-bg: rgba(255, 255, 255, 0.16); --act-hover-line: rgba(255, 255, 255, 0.3); }
+  .pe-tools .pe-act.lead { --act-hover-bg: var(--blue-2); --act-hover-line: var(--blue-2); }
+  .pe-tools .pe-act:hover { transform: none; box-shadow: none; }
   .pe-tools .pe-act.lead { background: var(--blue); border-color: var(--blue); }
   .pe-tools .pe-act .ai { width: auto; height: auto; background: none; color: inherit; }
   .pe-tools .pe-act .ai svg { width: 17px; height: 17px; }
   .pe-tools .pe-act .at b { font-size: 13px; font-weight: 600; white-space: nowrap; }
   .pe-tools .pe-act .at small { display: none; }
+}
+/* three across but not much room: smaller icons and padding, so the words get the space */
+@container entry (min-width: 641px) and (max-width: 900px) {
+  .pe-tools:not(.mini) .pe-acts { gap: 10px; }
+  .pe-tools:not(.mini) .pe-act { padding: 12px 14px; gap: 10px; }
+  .pe-tools:not(.mini) .pe-act .ai { width: 34px; height: 34px; border-radius: 9px; }
+  .pe-tools:not(.mini) .pe-act .ai svg { width: 19px; height: 19px; }
+  .pe-tools:not(.mini) .pe-act .at b { font-size: 14px; }
 }
 /* narrow */
 @container entry (max-width: 640px) {
