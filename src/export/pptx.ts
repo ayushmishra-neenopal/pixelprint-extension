@@ -5,8 +5,9 @@ import { decodeLogo, fitLogo } from '../report/logo';
 import { buildFormModel, buildSheetModel, formLines, shareWidths, type FormModel, type ModelCell, type SheetModel } from '../report/model';
 import { brandTextColor, contrastText } from '../report/template';
 import { themeOf } from '../report/theme';
+import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableLook } from '../report/tableStyle';
 import type { SheetData } from '../tableau/sheets';
-import { fitText, HEAD_PT, HEADER_PT, placedCharts, placedContents, ROW_PT, type Box, type PlacedItem, type PlacedPlan } from './placed';
+import { fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
@@ -244,7 +245,7 @@ function slideFit(plan: PlacedPlan) {
   const ox = SIDE + (bodyW - (g.width / 72) * scale) / 2;
   const oy = BODY_TOP + (bodyH - (g.height / 72) * scale) / 2;
   const toSlide = (b: Box) => ({ x: ox + ((b.x - g.x) / 72) * scale, y: oy + ((b.y - g.y) / 72) * scale, w: (b.width / 72) * scale, h: (b.height / 72) * scale });
-  return Object.assign(toSlide, { scale, head: (HEAD_PT / 72) * scale, row: (ROW_PT / 72) * scale });
+  return Object.assign(toSlide, { scale, head: (HEAD_PT / 72) * scale });
 }
 
 async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets: SheetData[], images: ChartImages, failed: Set<ChartModel>): Promise<Blob> {
@@ -263,7 +264,6 @@ async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets:
     for (let c = 0; c < count; c++) onTop(contentsSlide(pptx, entries.slice(c * CONTENTS_PER_SLIDE, (c + 1) * CONTENTS_PER_SLIDE), ink, c > 0), true);
   }
   const fit = slideFit(plan);
-  const headFill = themeOf(ctx.theme).headerFill ? brand : undefined;
   for (const page of plan.pages) {
     const slide = pptx.addSlide({ masterName: MASTER });
     for (const item of page.items) {
@@ -277,7 +277,7 @@ async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets:
       if (item.kind === 'note') {
         slide.addText(item.note ?? '', { ...area, h: 0.3, fontSize: 9, italic: true, color: MUTED, fontFace: FONT, margin: 0, valign: 'top' });
       } else if (item.kind === 'table') {
-        placedTableSlide(slide, ctx, item, area, fit.row, fit.scale, headFill);
+        placedTableSlide(slide, ctx, item, area, fit.scale);
       } else {
         placedChart(pptx, slide, item, area, images, failed, fit.scale);
       }
@@ -333,17 +333,31 @@ function placedHeading(slide: PptxGenJS.Slide, item: PlacedItem, box: { x: numbe
 /**
  * A placed table's lines on this slide: the column header (not for a Form), group bands, rows,
  * group and grand totals, or a Form's record headings and label/value pairs, in the report's
- * table style, number style, rules and colour scales. One line per row: it fits its box.
+ * table style, number style, rules and colour scales, and the table's own look (Table style:
+ * font, text size, colours, stripes). One line per row: it fits its box.
+ *
+ * PowerPoint's row heights are only minimums (a cell whose text wraps makes its row taller and
+ * the table runs past its box), so every text is cut to one line of its column (a header to two)
+ * and the rows are exactly the heights the plan split the table with (TableGrid.metrics).
  */
-function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: PlacedItem, area: { x: number; y: number; w: number; h: number }, rowH: number, scale: number, headFill: string | undefined): void {
+function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: PlacedItem, area: { x: number; y: number; w: number; h: number }, scale: number): void {
   const grid = item.grid!;
   const lines = grid.lines.slice(item.lineFrom ?? 0, item.lineTo ?? grid.lines.length);
   const theme = themeOf(ctx.theme);
-  const fontSize = Math.max(6.5, 7.5 * scale);
-  const colW = gridWidths(grid, area.w * 72, 14).map((w) => w / 72);
+  const look = tableLook(grid.style, theme, ctx.brandColor);
+  const m = grid.metrics;
+  // the slide is the page fitted into the slide's body: every size scales with it
+  const fontSize = m.fontSize * scale;
+  const rowH = (m.rowPt / 72) * scale;
+  // padding grows with the text: today's margins at 7.5 pt (inches: pptxgenjs reads values under 1 as inches)
+  const k = m.fontSize / DEFAULT_TABLE_SIZE;
+  const margin: [number, number, number, number] = [0.01 * k, 0.04 * k, 0.01 * k, 0.04 * k];
+  const padX = 6 * k; // the left and right margins in points (2 × 2.88), with a little to spare
+  const colW = gridWidths(grid, area.w * 72, m.minColPt).map((w) => w / 72);
   const cols = colW.length;
   const brandHex = hex(ctx.brandColor);
   const inkHex = hex(brandTextColor(ctx.brandColor));
+  const bodyText = look.text ?? '#1F2933';
   const rowLine = { type: theme.rowLines === 'none' || grid.form ? ('none' as const) : ('solid' as const), pt: 0.5, color: theme.rowLines === 'light' ? 'ECEFF3' : LINE };
   const none = { type: 'none' as const };
   const rows: PptxGenJS.TableRow[] = [];
@@ -351,28 +365,34 @@ function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: Plac
   if (grid.headers) {
     rows.push(
       grid.headers.map((text, i) => ({
-        text,
+        text: fitHeader(text, colW[i] * 72 - padX, fontSize, m.charEm),
         options: {
           bold: true,
-          color: headFill ? hex(contrastText(headFill)) : inkHex,
-          ...(headFill ? { fill: { color: hex(headFill) } } : {}),
+          color: hex(look.headText),
+          ...(look.headFill ? { fill: { color: hex(look.headFill) } } : {}),
           align: grid.numeric[i] ? 'right' : 'left',
-          border: [none, none, { type: 'solid' as const, pt: 0.8, color: headFill ? LINE : brandHex }, none],
+          // no header fill: a brand-coloured rule under the header instead
+          border: [none, none, { type: 'solid' as const, pt: 0.8, color: look.headFill ? LINE : brandHex }, none],
         },
       })),
     );
-    heights.push((HEADER_PT / ROW_PT) * rowH);
+    heights.push((m.headerPt / 72) * scale);
   }
   for (const l of lines) {
     if (l.kind === 'band' || l.kind === 'title') {
+      // group bands and record headings keep the brand's colours; only the font and size are the table's
       const band = l.kind === 'band';
       const fill = band ? (theme.bandFill ? tint(ctx.brandColor, 0.88) : undefined) : (l.style?.fill ?? tint(ctx.brandColor, 0.93));
+      // a record heading is a size bigger, as in the PDF, once the table is styled (as in Word:
+      // without a style it stays the table's size, as it always was here)
+      const size = band || !look.styled ? fontSize : m.titleSize * scale;
       rows.push([
         {
-          text: l.text,
+          text: fitText(l.text, area.w * 72 - padX, size, m.charEm, true),
           options: {
             colspan: cols,
             bold: true,
+            ...(size !== fontSize ? { fontSize: size } : {}),
             color: !band && l.style?.color ? hex(l.style.color) : inkHex,
             ...(fill ? { fill: { color: hex(fill) } } : {}),
             border: [none, none, band && !theme.bandFill ? { type: 'solid' as const, pt: 0.6, color: brandHex } : none, none],
@@ -383,10 +403,11 @@ function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: Plac
       const total = l.role === 'total' || l.role === 'grand';
       rows.push(
         l.cells.map((c, i): PptxGenJS.TableCell => ({
-          text: fitText(c.text, colW[i] * 72 - 6, fontSize),
+          text: fitText(c.text, colW[i] * 72 - padX, fontSize, m.charEm, !!c.style?.bold || total),
           options: {
-            color: hex(c.style?.color ?? (c.label ? MUTED : '#1F2933')),
-            ...(c.style?.fill ? { fill: { color: hex(c.style.fill) } } : l.stripe && theme.zebra ? { fill: { color: 'F5F7FA' } } : {}),
+            // a conditional format's colour wins, then a Form label stays muted, then the table's text colour
+            color: hex(c.style?.color ?? (c.label ? MUTED : bodyText)),
+            ...(c.style?.fill ? { fill: { color: hex(c.style.fill) } } : l.stripe && look.stripes ? { fill: { color: ZEBRA } } : {}),
             ...(c.style?.bold || total ? { bold: true } : {}),
             ...(c.doubleUnderline ? { underline: { style: 'dbl' as const } } : {}),
             align: c.align,
@@ -398,7 +419,8 @@ function placedTableSlide(slide: PptxGenJS.Slide, ctx: ReportContext, item: Plac
     heights.push(rowH);
   }
   if (!rows.length) return;
-  slide.addTable(rows, { x: area.x, y: area.y, w: area.w, colW, rowH: heights, fontSize, fontFace: FONT, margin: [0.01, 0.04, 0.01, 0.04], valign: 'middle', autoPage: false });
+  // the font and size on the table too, so an empty cell doesn't fall back to PowerPoint's 18 pt Arial
+  slide.addTable(rows, { x: area.x, y: area.y, w: area.w, colW, rowH: heights, fontSize, fontFace: TABLE_FONTS[look.font].office, margin, valign: 'middle', autoPage: false });
 }
 
 /** A placed chart: PowerPoint's own chart (editable), else Tableau's picture or the chart's picture, fitted to the box. */

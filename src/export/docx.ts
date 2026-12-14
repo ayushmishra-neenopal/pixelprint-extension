@@ -19,6 +19,7 @@ import {
   TabStopType,
   TextRun,
   UnderlineType,
+  VerticalAlignTable,
   WidthType,
   type ISectionOptions,
 } from 'docx';
@@ -37,12 +38,13 @@ import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import { placeTreemapsDocx, treemapMarker, treemapsOf } from './officeTreemap';
 import type { ChartPicture } from '../charts/model';
 import { HeightRule, LineRuleType } from 'docx';
-import { fitText, HEAD_PT, placedCharts, placedContents, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
+import { fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import type { PageGeometry } from '../builder/model';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
 import { cellStyle, rowStyle } from '../report/conditional';
+import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableLook, type TableFont } from '../report/tableStyle';
 
 // Phase 5e: the report as an editable Word document (≈ Power BI paginated → Word export).
 // Same content and decisions as the PDF: cover, contents, one section per sheet with its
@@ -380,46 +382,90 @@ function textDocx(t: NonNullable<PlacedItem['text']>): Paragraph[] {
 /**
  * A placed table's lines on this page: the column header (not for a Form), group bands, rows,
  * group and grand totals, or a Form's record headings and label/value pairs, in the report's
- * table style, number style, rules and colour scales.
+ * table style, number style, rules and colour scales, and the table's own look (font, text size,
+ * colours, stripes) when it has one.
+ *
+ * Word never moves a line to another page by itself here: each page's table holds the slice the
+ * plan gave it, in a cell as tall as the PDF's box. So every line stays within the plan's row
+ * height (TableGrid.metrics): text cut to one line, headers to two, padding scaled with the size.
+ * A table without a style keeps Word's natural row heights, as it always had (they stay under the
+ * plan's). A styled one gets fixed rows of that same natural height (one line, or two for the
+ * header, never more than the plan's): its text is cut with an average character width, and in a
+ * wider font (Times bold, the "…") a cut text can still wrap to a second line, which would make
+ * the row taller, push the table past its box and move the page breaks; at a fixed height the
+ * extra line is hidden instead. Not the plan's full height: the page's cell is a few points
+ * shorter than the plan's box (PAGE_SLACK_PT), so rows that tall would not fit it.
  */
 function placedTableDocx(ctx: ReportContext, it: PlacedItem, width: number): Table {
   const grid = it.grid!;
   const lines = grid.lines.slice(it.lineFrom ?? 0, it.lineTo ?? grid.lines.length);
   const theme = themeOf(ctx.theme);
-  const size = 15; // half-points: 7.5 pt
-  const widths = gridWidths(grid, width, 500).map((w) => Math.floor(w));
+  const look = tableLook(grid.style, theme, ctx.brandColor);
+  const m = grid.metrics;
+  const k = m.fontSize / DEFAULT_TABLE_SIZE; // today's paddings and minimum column were for 7.5 pt
+  const size = Math.round(m.fontSize * 2); // half-points
+  const font = TABLE_FONTS[look.font].office;
+  // the end-of-cell marks follow the text only for a styled table, so one without stays as it was
+  const own = { font, mark: look.styled, middle: look.styled };
+  // a styled table's row: its lines at Word's line height, the cell's padding and a point for the
+  // rules, at most the plan's height (twips, rounded down)
+  const lineEm = LINE_EM[look.font];
+  const exact = (planPt: number, lines: number, fontSize: number, padTw: number, rulePt = 0) =>
+    look.styled ? { height: { value: Math.floor(Math.min(planPt, lines * lineEm * fontSize + (2 * padTw) / 20 + rulePt + 1) * 20), rule: HeightRule.EXACT } } : {};
+  const pad = { body: Math.round(10 * k), band: Math.round(20 * k), head: Math.round(30 * k) };
+  const widths = gridWidths(grid, width, 500 * k).map((w) => Math.floor(w));
   const cols = widths.length;
+  const total = widths.reduce((a, b) => a + b, 0);
   const ink = hex(brandTextColor(ctx.brandColor));
-  const headFill = theme.headerFill ? hex(ctx.brandColor) : undefined;
+  const headFill = look.headFill ? hex(look.headFill) : undefined;
   const rows: TableRow[] = [];
   if (grid.headers) {
     rows.push(
       new TableRow({
         tableHeader: true,
-        children: grid.headers.map((h, i) => cell(h, widths[i], { align: grid.numeric[i] ? 'right' : 'left', bold: true, size, fill: headFill, color: headFill ? hex(contrastText(ctx.brandColor)) : ink, bottomRule: headFill ? undefined : hex(ctx.brandColor) })),
+        ...exact(m.headerPt, 2, m.fontSize, pad.head, headFill ? 0 : 1.5),
+        children: grid.headers.map((h, i) =>
+          cell(fitHeader(h, (widths[i] - 140) / 20, m.fontSize, m.charEm), widths[i], {
+            ...own,
+            align: grid.numeric[i] ? 'right' : 'left',
+            bold: true,
+            size,
+            fill: headFill,
+            color: hex(look.headText),
+            bottomRule: headFill ? undefined : hex(ctx.brandColor),
+            padY: pad.head,
+          }),
+        ),
       }),
     );
   }
   for (const l of lines) {
     if (l.kind === 'band' || l.kind === 'title') {
+      // group bands and record headings keep the brand's colours; only the font and size are the table's
+      // (a record heading was always 7.5 pt in Word: it takes the larger title size only once styled)
       const band = l.kind === 'band';
+      const fontSize = band || !look.styled ? m.fontSize : m.titleSize;
       const fill = band ? (theme.bandFill ? tintHex(ctx.brandColor, 0.88) : undefined) : hex(l.style?.fill ?? '') || tintHex(ctx.brandColor, 0.93);
-      rows.push(new TableRow({ cantSplit: true, children: [cell(l.text, widths.reduce((a, b) => a + b, 0), { span: cols, bold: true, size, fill, color: !band && l.style?.color ? hex(l.style.color) : ink, padY: 20 })] }));
+      const text = fitText(l.text, (total - 140) / 20, fontSize, m.charEm, true);
+      rows.push(new TableRow({ cantSplit: true, ...exact(m.rowPt, 1, fontSize, pad.band), children: [cell(text, total, { ...own, span: cols, bold: true, size: Math.round(fontSize * 2), fill, color: !band && l.style?.color ? hex(l.style.color) : ink, padY: pad.band })] }));
     } else {
-      const total = l.role === 'total' || l.role === 'grand';
+      const isTotal = l.role === 'total' || l.role === 'grand';
       rows.push(
         new TableRow({
           cantSplit: true,
+          ...exact(m.rowPt, 1, m.fontSize, pad.body),
           children: l.cells.map((c, i) =>
-            cell(fitText(c.text, (widths[i] - 140) / 20, 7.5), widths[i], {
+            cell(fitText(c.text, (widths[i] - 140) / 20, m.fontSize, m.charEm, !!c.style?.bold || isTotal), widths[i], {
+              ...own,
               align: c.align,
               size,
-              bold: !!c.style?.bold || total,
-              color: c.style?.color ? hex(c.style.color) : c.label ? MUTED : undefined,
-              fill: c.style?.fill ? hex(c.style.fill) : l.stripe && theme.zebra ? ZEBRA : undefined,
-              topRule: total ? LINE : undefined,
+              bold: !!c.style?.bold || isTotal,
+              // a rule's colour first, then a Form's muted labels, then the table's text colour
+              color: c.style?.color ? hex(c.style.color) : c.label ? MUTED : look.text ? hex(look.text) : undefined,
+              fill: c.style?.fill ? hex(c.style.fill) : l.stripe && look.stripes ? ZEBRA : undefined,
+              topRule: isTotal ? LINE : undefined,
               doubleUnderline: !!c.doubleUnderline,
-              padY: 10,
+              padY: pad.body,
             }),
           ),
         }),
@@ -429,6 +475,9 @@ function placedTableDocx(ctx: ReportContext, it: PlacedItem, width: number): Tab
   if (!rows.length) rows.push(new TableRow({ children: [cell('', width, {})] }));
   return table(rows, widths, grid.form ? 'none' : theme.rowLines);
 }
+
+/** A line's height in Word, in em: the table fonts' ascent + descent (Calibri's is the tallest). */
+const LINE_EM: Record<TableFont, number> = { sans: 1.2207, serif: 1.15, mono: 1.1328 };
 
 /** In every chart part, each area series' fill gets an alpha: 35 % when there are several, 50 % alone. */
 async function seeThroughAreas(blob: Blob): Promise<Blob> {
@@ -964,12 +1013,19 @@ interface CellOpts {
   bottomRule?: string; // 6e minimal header
   padY?: number; // 6e: top/bottom cell margin in twips (default 30)
   doubleUnderline?: boolean; // 6f: accounting double underline under the text
+  font?: string; // a builder table's own font (Table style); default FONT
+  // the paragraph mark (end-of-cell marker) takes the text's font and size too: Word makes a line
+  // as tall as its mark, which is the document's 9 pt otherwise, so small text would get rows
+  // taller than the PDF's and the page splits would drift
+  mark?: boolean;
+  middle?: boolean; // text centred in the cell's height (a row of a fixed height)
 }
 
 function cell(text: string, width: number, o: CellOpts): TableCell {
   return new TableCell({
     width: { size: width, type: WidthType.DXA },
     columnSpan: o.span,
+    ...(o.middle ? { verticalAlign: VerticalAlignTable.CENTER } : {}),
     shading: o.fill ? { type: ShadingType.CLEAR, fill: o.fill, color: 'auto' } : undefined,
     borders: o.topRule
       ? { top: { style: BorderStyle.SINGLE, size: 8, color: o.topRule } }
@@ -980,8 +1036,9 @@ function cell(text: string, width: number, o: CellOpts): TableCell {
     children: [
       new Paragraph({
         alignment: o.align === 'right' ? AlignmentType.RIGHT : o.align === 'center' ? AlignmentType.CENTER : AlignmentType.LEFT,
+        ...(o.mark ? { run: { size: o.size, font: o.font ?? FONT } } : {}),
         children: [
-          new TextRun({ text, bold: o.bold, color: o.color, size: o.size, font: FONT, ...(o.doubleUnderline ? { underline: { type: UnderlineType.DOUBLE } } : {}) }),
+          new TextRun({ text, bold: o.bold, color: o.color, size: o.size, font: o.font ?? FONT, ...(o.doubleUnderline ? { underline: { type: UnderlineType.DOUBLE } } : {}) }),
         ],
       }),
     ],

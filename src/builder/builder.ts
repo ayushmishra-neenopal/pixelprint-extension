@@ -18,6 +18,7 @@ import { filterPanel } from './filterPanel';
 import { visualSections, type VisualColumn } from './visualPanel';
 import type { FieldInfo } from '../report/reportFilters';
 import type { SheetSetting } from '../report/template';
+import type { TableStyle } from '../report/tableStyle';
 import { THEMES, type ReportThemeId } from '../report/theme';
 import { shrinkLogo } from '../report/logo';
 
@@ -264,7 +265,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     lazy.observe(el);
   };
   /** Tables drawn on the pages, by block id: their rows and how many fit (for the automatic pages). */
-  let tables = new Map<string, { grid: TableGrid; slices: Array<{ from: number; to: number }>; unread: number; title: string }>();
+  let tables = new Map<string, { grid: TableGrid; slices: Array<{ from: number; to: number }>; unread: number; title: string; width: number }>();
   let autoTimer = 0;
 
   root.innerHTML = `
@@ -1090,23 +1091,25 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       // just added and longer than its box: as tall as the page lets it (drawn again at that size)
       if (fresh.delete(b.id)) {
         const header = !grid.form;
-        const longer = paginate(grid, linesThatFit(box.height - GAP_PT, header), linesThatFit(geo.usable.height - GAP_PT, header)).length > 1 || data.totalRows > data.rows.length;
+        const longer = paginate(grid, linesThatFit(box.height - GAP_PT, header, grid.metrics), linesThatFit(geo.usable.height - GAP_PT, header, grid.metrics)).length > 1 || data.totalRows > data.rows.length;
         if (longer && growTall(b)) {
           changed();
           return redrawBlock(b);
         }
       }
+      // split at the table's own sizes (its text size sets the row height), as planPlaced splits it
       const header = !grid.form;
-      const slices = paginate(grid, linesThatFit(box.height - GAP_PT, header), linesThatFit(geo.usable.height - GAP_PT, header));
+      const slices = paginate(grid, linesThatFit(box.height - GAP_PT, header, grid.metrics), linesThatFit(geo.usable.height - GAP_PT, header, grid.metrics));
       const first = slices[0];
-      body.replaceChildren(gridPreview(grid, first.from, first.to, { brand: brand().color, theme: effective().theme }));
+      const width = box.width - GAP_PT;
+      body.replaceChildren(gridPreview(grid, first.from, first.to, { brand: brand().color, theme: effective().theme, width }));
       const unread = Math.max(0, data.totalRows - data.rows.length);
       const shownN = grid.lines.slice(first.from, first.to).filter((l) => 'n' in l && l.n).length;
       const more = grid.count - shownN + unread;
       const word = grid.form ? 'record' : 'row';
       if (more > 0) body.insertAdjacentHTML('beforeend', `<div class="bd-more">+ ${more.toLocaleString()} more ${word}${more === 1 ? '' : 's'} continue on the next page</div>`);
       // the rest flows onto automatic pages after this one
-      tables.set(b.id, { grid, slices, unread, title: titleOf(b) });
+      tables.set(b.id, { grid, slices, unread, title: titleOf(b), width });
       clearTimeout(autoTimer);
       autoTimer = window.setTimeout(drawAutoPages, 60);
     } else {
@@ -1159,11 +1162,13 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
             show: b.show,
             open: openSections,
             suggest: host.suggest ? () => host.suggest!(b) : undefined,
+            look: { brand: brand().color, theme: effective().theme },
             onChange: (setting) => {
               b.setting = setting;
               changed();
               redrawBlock(b);
             },
+            applyStyleToAll: (style) => styleEveryTable(b, style),
           }),
         );
         if (b.setting) {
@@ -1179,6 +1184,36 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       }
       secs.append(visualFilters(b));
     });
+  };
+
+  /**
+   * "Use this style for every table": the visual's Table style on every other visual shown as a
+   * table. One without settings of its own gets the settings it already shows with (the
+   * workbook's, else the defaults, as the panel would open them) plus the style, so nothing else
+   * about it changes. Returns how many tables now have it.
+   */
+  const styleEveryTable = async (from: LayoutBlock, style: TableStyle | undefined): Promise<number> => {
+    const others = layout.pages.flatMap((p) => p.blocks).filter((x) => x.id !== from.id && x.source.kind === 'sheet' && x.show === 'table');
+    const done: LayoutBlock[] = [];
+    for (const x of others) {
+      // no settings of its own and no style to give it: it already has the report's look
+      if (!x.setting && !style) {
+        done.push(x);
+        continue;
+      }
+      const base = x.setting ?? (await host.visual(x).catch(() => undefined))?.setting;
+      if (!base) continue;
+      const next: SheetSetting = { ...base };
+      if (style) next.style = structuredClone(style);
+      else delete next.style;
+      x.setting = next;
+      done.push(x);
+    }
+    if (done.length) {
+      changed();
+      for (const x of done) redrawBlock(x);
+    }
+    return done.length;
   };
 
   /** Sections of the right panel the person opened (they stay open from visual to visual). */
@@ -1270,11 +1305,12 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   // ---------------------------------------------------------------- pages a table continues on
 
   type Part = { slice?: { from: number; to: number }; later?: { from: number; to: number } };
-  type TableInfo = { grid: TableGrid; slices: Array<{ from: number; to: number }>; unread: number; title: string };
+  /** `width`: the table's width in points (its continued pages keep its column, so the same) */
+  type TableInfo = { grid: TableGrid; slices: Array<{ from: number; to: number }>; unread: number; title: string; width: number };
 
   /** The pages a table runs on after its own: its next lines, then rows the preview doesn't hold. */
   const partsOf = (t: TableInfo): Part[] => {
-    const fullFit = linesThatFit(geo.usable.height - GAP_PT, !t.grid.form);
+    const fullFit = linesThatFit(geo.usable.height - GAP_PT, !t.grid.form, t.grid.metrics);
     const read = t.grid.count;
     const later = Array.from({ length: Math.ceil(t.unread / fullFit) }, (_, k) => ({ from: read + k * fullFit + 1, to: Math.min(read + t.unread, read + (k + 1) * fullFit) }));
     return [...t.slices.slice(1).map((slice) => ({ slice })), ...later.map((x) => ({ later: x }))];
@@ -1285,7 +1321,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   };
   /** The continued table's lines in its box (or what the preview can't show). */
   const fillPart = (body: HTMLElement, t: TableInfo | undefined, part: Part | undefined, title: string) => {
-    if (t && part?.slice) return body.replaceChildren(gridPreview(t.grid, part.slice.from, part.slice.to, { brand: brand().color, theme: effective().theme }));
+    if (t && part?.slice) return body.replaceChildren(gridPreview(t.grid, part.slice.from, part.slice.to, { brand: brand().color, theme: effective().theme, width: t.width }));
     if (t && part?.later) {
       const word = t.grid.form ? 'Records' : 'Rows';
       body.innerHTML = `<div class="bd-auto-later">${word} ${part.later.from.toLocaleString()}–${part.later.to.toLocaleString()} are read from Tableau when you export (the preview holds the first ${t.grid.count.toLocaleString()}).</div>`;

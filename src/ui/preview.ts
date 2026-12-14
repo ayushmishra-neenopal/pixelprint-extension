@@ -6,10 +6,12 @@ import { errorText, log } from '../log';
 import { cleanColumnName } from '../report/columns';
 import { cellStyle, rowStyle } from '../report/conditional';
 import type { SheetData } from '../tableau/sheets';
-import type { TableGrid } from '../export/placedTable';
+import { gridWidths, type TableGrid } from '../export/placedTable';
+import { fitHeader, fitText } from '../export/placed';
+import { TABLE_FONTS, tableLook } from '../report/tableStyle';
 import { themeOf } from '../report/theme';
 import type { ReportThemeId } from '../report/theme';
-import { brandTextColor, contrastText } from '../report/template';
+import { brandTextColor } from '../report/template';
 
 /**
  * 5c: the sheet's chart in the panel, drawn at the panel's width with the same model as the
@@ -103,18 +105,45 @@ function tintCss(color: string, amount: number): string {
 
 /**
  * A placed table's lines `from`..`to`, as the exports draw them: the column header (not for a
- * Form), group bands, rows, group and grand totals, or a Form's records, in the report's table style.
+ * Form), group bands, rows, group and grand totals, or a Form's records, in the report's table
+ * style and the table's own look (Table style: font, text size, colours, stripes).
+ *
+ * The sizes come from the table's metrics, the same the exports and the page split use, set on
+ * the table as CSS properties (builder.css scales them with the page). `width`: the table's
+ * width in points; given, the columns get the exports' widths and every text is cut to what the
+ * exports print (one line in a cell, two in a column header), so the preview shows the same words.
  */
-export function gridPreview(grid: TableGrid, from: number, to: number, look: { brand: string; theme?: ReportThemeId }): HTMLElement {
-  const theme = themeOf(look.theme);
-  const ink = brandTextColor(look.brand);
+export function gridPreview(grid: TableGrid, from: number, to: number, report: { brand: string; theme?: ReportThemeId; width?: number }): HTMLElement {
+  const theme = themeOf(report.theme);
+  const look = tableLook(grid.style, theme, report.brand);
+  const m = grid.metrics;
+  const ink = brandTextColor(report.brand);
   const wrap = document.createElement('div');
   wrap.className = 'table-wrap';
   const table = document.createElement('table');
   table.className = `preview pgrid${grid.form ? ' form' : ''}${theme.rowLines === 'none' || grid.form ? ' no-lines' : theme.rowLines === 'light' ? ' light-lines' : ''}`;
-  const sum = grid.weights.reduce((a, b) => a + b, 0) || 1;
+  table.style.setProperty('--tfs', String(m.fontSize));
+  table.style.setProperty('--trow', String(m.rowPt));
+  table.style.setProperty('--thead', String(m.headerPt));
+  table.style.setProperty('--ttitle', String(m.titleSize));
+  table.style.fontFamily = TABLE_FONTS[look.font].css;
+  // conditional colours (inline on their cells) and a Form's muted labels (a class) still win;
+  // without a colour of its own, the exports' dark grey (not the builder's text colour)
+  table.style.color = look.text ?? '#1F2933';
+  const cols = grid.weights.length;
+  // as the PDF: a cell's padding at the sides (4 pt at 7.5 pt, grown with the text), and each
+  // column's text width with that padding taken off
+  const padX = 4 * (m.fontSize / 7.5);
+  table.style.setProperty('--tpadx', String(padX));
+  const widths = report.width ? gridWidths(grid, Math.max(cols, report.width - cols * 2 * padX), m.minColPt) : undefined;
+  // a band or a record's title runs across the whole table: one padding a side off
+  const textWidth = widths ? (report.width ?? 0) - 2 * padX : 0;
+  const fit = (text: string, i: number, bold: boolean) => (widths ? fitText(text, widths[i], m.fontSize, m.charEm, bold) : text);
+  // each column: its text width and its padding, so a cell holds exactly the text the PDF prints in it
+  const shares = widths ? widths.map((w) => w + 2 * padX) : grid.weights;
+  const sum = shares.reduce((a, b) => a + b, 0) || 1;
   const colgroup = document.createElement('colgroup');
-  for (const w of grid.weights) {
+  for (const w of shares) {
     const c = document.createElement('col');
     c.style.width = `${(w / sum) * 100}%`;
     colgroup.appendChild(c);
@@ -124,15 +153,14 @@ export function gridPreview(grid: TableGrid, from: number, to: number, look: { b
     const tr = table.createTHead().insertRow();
     grid.headers.forEach((h, i) => {
       const th = document.createElement('th');
-      th.textContent = h;
+      // two lines at most, as the exports' header row is two lines high
+      const text = Object.assign(document.createElement('span'), { className: 'th2', textContent: widths ? fitHeader(h, widths[i], m.fontSize, m.charEm) : h });
+      th.appendChild(text);
+      th.title = h;
       if (grid.numeric[i]) th.className = 'num';
-      if (theme.headerFill) {
-        th.style.background = look.brand;
-        th.style.color = contrastText(look.brand);
-      } else {
-        th.style.color = ink;
-        th.style.borderBottom = `1px solid ${look.brand}`;
-      }
+      th.style.color = look.headText;
+      if (look.headFill) th.style.background = look.headFill;
+      else th.style.borderBottom = `1px solid ${report.brand}`;
       tr.appendChild(th);
     });
   }
@@ -141,19 +169,21 @@ export function gridPreview(grid: TableGrid, from: number, to: number, look: { b
     const tr = tbody.insertRow();
     if (l.kind === 'band' || l.kind === 'title') {
       const td = tr.insertCell();
-      td.colSpan = grid.weights.length;
-      td.textContent = l.text;
+      td.colSpan = cols;
+      td.textContent = widths ? fitText(l.text, textWidth, l.kind === 'title' ? m.titleSize : m.fontSize, m.charEm, true) : l.text;
+      td.title = l.text;
       tr.className = l.kind;
       td.style.color = l.kind === 'title' && l.style?.color ? l.style.color : ink;
-      if (l.kind === 'title') td.style.background = l.style?.fill ?? tintCss(look.brand, 0.93);
-      else if (theme.bandFill) td.style.background = tintCss(look.brand, 0.88);
-      else td.style.borderBottom = `1px solid ${look.brand}`;
+      if (l.kind === 'title') td.style.background = l.style?.fill ?? tintCss(report.brand, 0.93);
+      else if (theme.bandFill) td.style.background = tintCss(report.brand, 0.88);
+      else td.style.borderBottom = `1px solid ${report.brand}`;
       continue;
     }
-    tr.className = l.role === 'total' || l.role === 'grand' ? 'total' : l.stripe && theme.zebra ? 'stripe' : '';
-    for (const c of l.cells) {
+    const total = l.role === 'total' || l.role === 'grand';
+    tr.className = total ? 'total' : l.stripe && look.stripes ? 'stripe' : '';
+    l.cells.forEach((c, i) => {
       const td = tr.insertCell();
-      td.textContent = c.text;
+      td.textContent = fit(c.text, i, !!c.style?.bold || total);
       td.title = c.text;
       if (c.align === 'right') td.className = 'num';
       if (c.label) td.classList.add('label');
@@ -161,7 +191,7 @@ export function gridPreview(grid: TableGrid, from: number, to: number, look: { b
       if (c.style?.fill) td.style.background = c.style.fill;
       if (c.style?.bold) td.style.fontWeight = '600';
       if (c.doubleUnderline) td.classList.add('dbl');
-    }
+    });
   }
   wrap.appendChild(table);
   return wrap;

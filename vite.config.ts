@@ -120,6 +120,9 @@ export default defineConfig({
       'exceljs',
       'pdfmake/build/pdfmake',
       'pdfmake/build/vfs_fonts',
+      // Table style's serif / monospace fonts (src/export/pdf.ts, only when a table uses them)
+      'pdfmake/build/standard-fonts/Times',
+      'pdfmake/build/standard-fonts/Courier',
       'docx',
       'docx/watermarks',
       'docx/charts', // 5c-3

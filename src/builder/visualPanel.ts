@@ -1,6 +1,7 @@
 // The selected visual's settings in the builder's right panel, in sections that open and close:
-// Columns (show, rename, order, format, totals, group), Conditional formatting (colour scales
-// and highlight rules) for a table; the chart's type, axis and measures for a chart. Every
+// Columns (show, rename, order, format, totals, group), Table style (font, text size, colours),
+// Conditional formatting (colour scales and highlight rules) for a table; the chart's type, axis
+// and measures for a chart. Every
 // change goes into the visual's own settings (saved with the report) and redraws it.
 
 import type { ShowAs } from '../app/store';
@@ -8,6 +9,8 @@ import { COLOR_NAMES, defaultAgg, isDateType, isNumberType, TABLEAU_10 } from '.
 import { cleanColumnName } from '../report/columns';
 import { describeRule, describeScale, NUMBER_OPS, SCALE_PRESETS, STYLES, TEXT_OPS, type CondRule, type RuleOp, type ScalePresetId, type StyleId } from '../report/conditional';
 import { PRESETS } from '../report/formats';
+import { cleanTableStyle, describeTableStyle, TABLE_FONTS, TABLE_SIZES, tableLook, tableSize, type TableFont, type TableStyle } from '../report/tableStyle';
+import { themeOf, type ReportThemeId } from '../report/theme';
 import { defaultColumn, type ChartAgg, type ChartSetting, type ChartType, type ColumnSetting, type SeriesKind, type SheetSetting, type TimeGrain, type TotalKind } from '../report/template';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -27,6 +30,10 @@ export interface VisualPanelOptions {
   open: Set<string>;
   /** "Suggest from the sheet": a chart like the Tableau sheet's own (undefined: it isn't a chart) */
   suggest?: () => Promise<{ chart: ChartSetting; why: string[] } | undefined>;
+  /** the report's brand colour and table style, to show what a table looks like when its own style leaves a colour unset */
+  look?: { brand: string; theme?: ReportThemeId };
+  /** "Use this style for every table": gives the style to the report's other tables; resolves to how many */
+  applyStyleToAll?: (style: TableStyle | undefined) => Promise<number>;
 }
 
 const svg = (d: string) => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -70,6 +77,7 @@ export function visualSections(o: VisualPanelOptions): HTMLElement[] {
   if (o.show === 'table') {
     add('layout', 'Layout', () => layoutSummary(), (body) => layoutBody(body));
     add('columns', 'Columns', () => `${s.columns.filter((c) => c.show).length} of ${s.columns.length} shown${s.columns.some((c) => c.group) ? ' · grouped' : ''}`, (body) => columnsBody(body));
+    add('style', 'Table style', () => describeTableStyle(s.style), (body) => styleBody(body));
     add('format', 'Conditional formatting', () => {
       const ruleCount = s.columns.reduce((n, c) => n + (c.rules?.length ?? 0) + (c.scale ? 1 : 0), 0);
       return ruleCount ? `${ruleCount} rule${ruleCount === 1 ? '' : 's'}` : 'Colour scales and highlights';
@@ -133,6 +141,103 @@ export function visualSections(o: VisualPanelOptions): HTMLElement[] {
         changed();
       });
     }
+  }
+
+  // ------------------------------------------------------------ table style (Table or Form)
+  function styleBody(body: HTMLElement) {
+    const report = o.look ? themeOf(o.look.theme) : undefined;
+    const colours: Array<{ k: 'text' | 'headFill' | 'headText'; label: string; auto: string }> = [
+      { k: 'text', label: 'Text colour', auto: 'Automatic' },
+      { k: 'headFill', label: 'Header background', auto: 'Report style' },
+      { k: 'headText', label: 'Header text', auto: 'Automatic' },
+    ];
+    body.innerHTML = `
+      <div class="bd-f"><span>Font</span><div class="bd-pills bd-fonts" role="radiogroup" aria-label="Font">${(Object.keys(TABLE_FONTS) as TableFont[])
+        .map((f) => `<button type="button" role="radio" data-font="${f}" style="font-family:${esc(TABLE_FONTS[f].css)}" title="${esc(TABLE_FONTS[f].label)}"><span>${esc(TABLE_FONTS[f].label)}</span></button>`)
+        .join('')}</div></div>
+      <div class="bd-f"><span>Text size</span><div class="bd-size"><button type="button" class="bd-mini" data-k="smaller" title="Smaller text" aria-label="Smaller text">−</button><select data-k="size" aria-label="Text size"></select><button type="button" class="bd-mini" data-k="bigger" title="Bigger text" aria-label="Bigger text">+</button></div></div>
+      <div class="bd-tcolors">${colours
+        .map((c) => `<div class="bd-tcolor" data-c="${c.k}"><span>${c.label}</span><span class="bd-color"><input type="color" aria-label="${c.label}" /><small class="bd-tauto">${c.auto}</small><button type="button" class="bd-link" title="Back to ${c.auto.toLowerCase()}">${c.auto}</button></span></div>`)
+        .join('')}</div>
+      <label class="bd-row"><span>Striped rows</span><select data-k="stripes"><option value="">Report style${report ? ` (${report.zebra ? 'on' : 'off'})` : ''}</option><option value="on">On</option><option value="off">Off</option></select></label>
+      <small class="bd-note">Bigger text shows fewer rows on each page; the rest continue on the next pages, in every format.</small>
+      <div class="bd-style-acts">${o.applyStyleToAll ? '<button type="button" class="bd-btn" data-k="all" title="Give the other tables in this report this font, text size and colours">Use this style for every table</button>' : ''}<button type="button" class="bd-link" data-k="reset">Reset to report style</button></div>
+      <small class="bd-note" data-k="msg" hidden></small>`;
+    const q = <T extends HTMLElement>(k: string) => body.querySelector<T>(`[data-k="${k}"]`)!;
+    const size = q<HTMLSelectElement>('size');
+    const stripes = q<HTMLSelectElement>('stripes');
+    const msg = q<HTMLElement>('msg');
+    /** the controls as the style is now (also what an unset colour resolves to) */
+    const paint = () => {
+      const st = s.style ?? {};
+      const font = st.font ?? 'sans';
+      body.querySelectorAll<HTMLButtonElement>('[data-font]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.font === font)));
+      const now = tableSize(s.style);
+      const sizes = TABLE_SIZES.includes(now) ? TABLE_SIZES : [...TABLE_SIZES, now].sort((a, b) => a - b);
+      size.innerHTML = sizes.map((n) => `<option value="${n}">${n} pt${n === 7.5 ? ' (default)' : ''}</option>`).join('');
+      size.value = String(now);
+      q<HTMLButtonElement>('smaller').disabled = now <= TABLE_SIZES[0];
+      q<HTMLButtonElement>('bigger').disabled = now >= TABLE_SIZES[TABLE_SIZES.length - 1];
+      const look = o.look ? tableLook(s.style, themeOf(o.look.theme), o.look.brand) : undefined;
+      const shown: Record<'text' | 'headFill' | 'headText', string> = {
+        text: st.text ?? '#1F2933',
+        headFill: st.headFill ?? look?.headFill ?? '#FFFFFF',
+        headText: st.headText ?? look?.headText ?? '#1F2933',
+      };
+      for (const c of colours) {
+        const row = body.querySelector<HTMLElement>(`[data-c="${c.k}"]`)!;
+        const input = row.querySelector<HTMLInputElement>('input')!;
+        if (document.activeElement !== input) input.value = shown[c.k].toLowerCase();
+        row.querySelector<HTMLElement>('.bd-tauto')!.hidden = !!st[c.k];
+        row.querySelector<HTMLElement>('.bd-link')!.hidden = !st[c.k];
+      }
+      // no header fill in the report style and none set: say so (the colour box can't show "none")
+      const fillAuto = body.querySelector<HTMLElement>('[data-c="headFill"] .bd-tauto')!;
+      fillAuto.textContent = look && !look.headFill ? 'Report style (none)' : 'Report style';
+      stripes.value = st.stripes === undefined ? '' : st.stripes ? 'on' : 'off';
+    };
+    /** a change: only what's set is kept (nothing set: no style, the report's look) */
+    const set = (patch: Partial<TableStyle>, soon = false) => {
+      const next = cleanTableStyle({ ...s.style, ...patch });
+      if (next) s.style = next;
+      else delete s.style;
+      msg.hidden = true;
+      changed(soon);
+      paint();
+    };
+    body.querySelectorAll<HTMLButtonElement>('[data-font]').forEach((b) => b.addEventListener('click', () => set({ font: b.dataset.font === 'sans' ? undefined : (b.dataset.font as TableFont) })));
+    size.addEventListener('change', () => set({ size: Number(size.value) }));
+    const step = (dir: 1 | -1) => {
+      const now = tableSize(s.style);
+      const to = dir > 0 ? TABLE_SIZES.find((n) => n > now) : [...TABLE_SIZES].reverse().find((n) => n < now);
+      if (to !== undefined) set({ size: to });
+    };
+    q('smaller').addEventListener('click', () => step(-1));
+    q('bigger').addEventListener('click', () => step(1));
+    for (const c of colours) {
+      const row = body.querySelector<HTMLElement>(`[data-c="${c.k}"]`)!;
+      const input = row.querySelector<HTMLInputElement>('input')!;
+      // dragging in the colour picker fires 'input' all the time: redraw a moment later; 'change' when it closes
+      input.addEventListener('input', () => set({ [c.k]: input.value }, true));
+      input.addEventListener('change', () => set({ [c.k]: input.value }));
+      row.querySelector('.bd-link')!.addEventListener('click', () => set({ [c.k]: undefined }));
+    }
+    stripes.addEventListener('change', () => set({ stripes: stripes.value === '' ? undefined : stripes.value === 'on' }));
+    q('reset').addEventListener('click', () => {
+      delete s.style;
+      changed();
+      styleBody(body);
+    });
+    body.querySelector<HTMLButtonElement>('[data-k="all"]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.disabled = true;
+      const n = await o.applyStyleToAll!(cleanTableStyle(s.style)).catch(() => -1);
+      if (!body.isConnected) return;
+      btn.disabled = false;
+      msg.hidden = false;
+      msg.textContent = n < 0 ? "Couldn't give the other tables this style." : n === 0 ? 'There are no other tables in this report.' : `Applied to ${n} other table${n === 1 ? '' : 's'}.`;
+    });
+    paint();
   }
 
   // ------------------------------------------------------------ Tableau visual

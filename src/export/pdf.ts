@@ -1,4 +1,4 @@
-import type { TDocumentDefinitions } from 'pdfmake/build/pdfmake';
+import type { TDocumentDefinitions, TFontContainer } from 'pdfmake/build/pdfmake';
 import { cleanColumnName } from '../report/columns';
 import { filtersForSheet, fingerprint, formatGenerated, REPORT_LOCALE, NO_FILTERS_TEXT, type ReportContext } from '../report/context';
 import { LOGO_PNG_BASE64 } from '../report/logo';
@@ -11,8 +11,9 @@ import { themeOf, type ReportTheme } from '../report/theme';
 import type { SheetChart } from '../charts/model';
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import type { Cell, SheetData } from '../tableau/sheets';
-import { fitText, placedContents, type PlacedItem, type PlacedPlan } from './placed';
+import { fitHeader, fitText, placedContents, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths, type GridLine, type TableGrid } from './placedTable';
+import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableFont, tableLook, type TableFont } from '../report/tableStyle';
 
 export interface PdfOptions {
   pageSize: 'A4' | 'LETTER' | 'LEGAL';
@@ -34,12 +35,15 @@ const ZEBRA = '#F5F7FA';
  * "Page X of Y" on every page. Values are printed exactly as Tableau formats them.
  */
 export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options: PdfOptions, placed?: PlacedPlan): Promise<PdfResult> {
-  // Loaded on demand: pdfmake + its Roboto fonts are ~2 MB and only needed on export.
-  const [{ default: pdfMake }, { default: vfs }] = await Promise.all([
+  // Loaded on demand: pdfmake + its Roboto fonts are ~2 MB and only needed on export; Times and
+  // Courier only when a placed table uses them (Table style)
+  const [{ default: pdfMake }, { default: vfs }, standard] = await Promise.all([
     import('pdfmake/build/pdfmake'),
     import('pdfmake/build/vfs_fonts'),
+    standardFontContainers(standardFontsUsed(placed)),
   ]);
   pdfMake.addVirtualFileSystem(vfs);
+  for (const container of standard) pdfMake.addFontContainer(container);
 
   // 5c: charts were drawn for this same layout (pageLayout) before the sheets got here
   const flow = pageLayout(options, sheets);
@@ -113,7 +117,7 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
       ? [
           ...(cover ? withWatermark(coverPage(ctx, generated, usableWidth), ctx, placed, true) : []),
           ...(ctx.contents ? withWatermark(placedContentsPage(placed, ink, 1 + (cover ? 1 : 0) + 1, ctx.contentsGroups ?? true), ctx, placed, true) : []),
-          ...placedContent(ctx, placed, ink, theme.headerFill ? brand : undefined),
+          ...placedContent(ctx, placed, ink),
         ]
       : [
           ...(cover ? coverPage(ctx, generated, usableWidth) : []),
@@ -131,12 +135,12 @@ export async function buildPdf(ctx: ReportContext, sheets: SheetData[], options:
  * heading. Tables show the rows that fit their box; the rest are on the continuation pages the
  * plan added after. Charts were drawn at their box's size (drawPlacedCharts).
  */
-function placedContent(ctx: ReportContext, plan: PlacedPlan, ink: string, headerFill: string | undefined): unknown[] {
+function placedContent(ctx: ReportContext, plan: PlacedPlan, ink: string): unknown[] {
   const out: unknown[] = [];
   plan.pages.forEach((page, i) => {
     if (i > 0) out.push({ text: '', pageBreak: 'before' });
     for (const item of page.items) {
-      out.push({ absolutePosition: { x: item.box.x, y: item.box.y }, columns: [{ width: item.box.width, stack: placedBlock(ctx, item, ink, headerFill) }] });
+      out.push({ absolutePosition: { x: item.box.x, y: item.box.y }, columns: [{ width: item.box.width, stack: placedBlock(ctx, item, ink) }] });
     }
     // last on the page, so on top of the tables and charts
     out.push(...watermarkNode(ctx, plan));
@@ -171,7 +175,7 @@ function placedContentsPage(plan: PlacedPlan, ink: string, first: number, groups
   ];
 }
 
-function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string, headerFill: string | undefined): unknown[] {
+function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string): unknown[] {
   if (item.kind === 'text') return textPdf(item.text!);
   const w = item.box.width;
   const h = item.box.height - 15; // under the heading (HEAD_PT)
@@ -184,7 +188,7 @@ function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string, headerFi
     margin: [0, 0, 0, 3.5],
   };
   if (item.kind === 'note') return [head, { text: item.note ?? '', style: 'meta', italics: true }];
-  if (item.kind === 'table') return [head, placedGridPdf(ctx, item.grid!, item.lineFrom ?? 0, item.lineTo ?? item.grid!.lines.length, w, headerFill)];
+  if (item.kind === 'table') return [head, placedGridPdf(ctx, item.grid!, item.lineFrom ?? 0, item.lineTo ?? item.grid!.lines.length, w)];
   const chart = item.data.chart!;
   if (chart.model && chart.svg) return [head, { svg: chart.svg, fit: [w, h], options: { warningCallback: svgWarning } }];
   if (!chart.model && chart.picture) {
@@ -222,57 +226,96 @@ function textPdf(t: NonNullable<PlacedItem['text']>): unknown[] {
 /**
  * A placed table's lines on this page: the column header (not for a Form), group bands, rows,
  * group and grand totals, or a Form's record headings and label/value pairs. Table style,
- * number style, rules and colour scales as the report sets them. One line per row: it fits its box.
+ * number style, rules and colour scales as the report sets them; font, text size and colours as
+ * the table's own style sets them (tableLook). One line per row, cut to fit, so every row is no
+ * taller than the plan's row (TableGrid.metrics): the table fills its box exactly as planned.
  */
-function placedGridPdf(ctx: ReportContext, grid: TableGrid, from: number, to: number, width: number, headerFill: string | undefined): unknown {
-  const fontSize = 7.5;
+function placedGridPdf(ctx: ReportContext, grid: TableGrid, from: number, to: number, width: number): unknown {
   const theme = themeOf(ctx.theme);
   const brand = ctx.brandColor;
-  const widths = gridWidths(grid, width - grid.weights.length * 6.5, 14);
+  const look = tableLook(grid.style, theme, brand);
+  const m = grid.metrics;
+  const font = TABLE_FONTS[look.font].pdf;
+  // pdfmake's default side padding (4 pt each side at 7.5 pt), grown with the text; set here
+  // and taken off the columns exactly, so the table is never wider than its box
+  const padX = 4 * (m.fontSize / DEFAULT_TABLE_SIZE);
   const cols = grid.weights.length;
+  const widths = gridWidths(grid, width - cols * 2 * padX, m.minColPt);
+  // a line across the table (band, record heading) has the whole width but its own padding
+  const across = width - 2 * padX;
+  // a Form record's heading is a size bigger than its rows: less padding keeps it a row high
+  const titlePad = Math.max(0.5, m.padY - ((m.titleSize - m.fontSize) * 1.1719) / 2);
+  // Times and Courier (PDF standard fonts) only have the Windows-1252 characters: a cell with
+  // any other character is printed in Roboto, which has them (`roboto`: rows with such a cell)
+  let fellBack = false;
+  const fontOf = (text: string) => (font !== 'Roboto' && !winAnsi(text) ? ((fellBack = true), { font: 'Roboto' }) : {});
+  const roboto: boolean[] = [];
+  // Times' and Courier's lines are shorter than Roboto's (the plan's rows are Roboto's): the
+  // difference goes into the padding, so a row is as tall in every font, as in the builder
+  const extra = (size: number) => ((PDF_LINE_EM.Roboto - (PDF_LINE_EM[font] ?? PDF_LINE_EM.Roboto)) * size) / 2;
+  const padOf = (i: number) => (kinds[i] === 'title' ? titlePad + (roboto[i] ? 0 : extra(m.titleSize)) : m.padY + (roboto[i] ? 0 : extra(m.fontSize)));
   const span = (cell: Record<string, unknown>) => [{ ...cell, colSpan: cols }, ...Array.from({ length: cols - 1 }, () => ({}))];
   const lines = grid.lines.slice(from, to);
   const body: unknown[][] = [];
   const kinds: Array<GridLine['kind'] | 'head' | 'total' | 'grand'> = [];
+  const push = (row: unknown[], kind: (typeof kinds)[number]) => {
+    body.push(row);
+    kinds.push(kind);
+    roboto.push(fellBack);
+    fellBack = false;
+  };
   if (grid.headers) {
-    body.push(
-      grid.headers.map((text, i) => ({
-        text,
-        bold: true,
-        alignment: grid.numeric[i] ? 'right' : 'left',
-        ...(headerFill ? { fillColor: headerFill, color: contrastText(headerFill) } : { color: brandTextColor(brand) }),
-      })),
+    push(
+      grid.headers.map((h, i) => {
+        // two lines at most: a header row is no taller than the plan's
+        const text = fitHeader(h, widths[i], m.fontSize, m.charEm);
+        return {
+          text,
+          bold: true,
+          alignment: grid.numeric[i] ? 'right' : 'left',
+          color: look.headText,
+          ...(look.headFill ? { fillColor: look.headFill } : {}),
+          ...fontOf(text),
+        };
+      }),
+      'head',
     );
-    kinds.push('head');
   }
   for (const l of lines) {
     if (l.kind === 'band') {
-      body.push(span({ text: l.text, bold: true, ...(theme.bandFill ? { fillColor: tint(brand, 0.88), color: brandTextColor(brand) } : { color: brandTextColor(brand) }) }));
-      kinds.push('band');
+      const text = fitText(l.text, across, m.fontSize, m.charEm, true);
+      push(span({ text, noWrap: true, bold: true, color: brandTextColor(brand), ...(theme.bandFill ? { fillColor: tint(brand, 0.88) } : {}), ...fontOf(text) }), 'band');
     } else if (l.kind === 'title') {
-      body.push(span({ text: l.text, bold: true, fontSize: 8.5, color: l.style?.color ?? brandTextColor(brand), fillColor: l.style?.fill ?? tint(brand, 0.93) }));
-      kinds.push('title');
+      const text = fitText(l.text, across, m.titleSize, m.charEm, true);
+      push(span({ text, noWrap: true, bold: true, fontSize: m.titleSize, color: l.style?.color ?? brandTextColor(brand), fillColor: l.style?.fill ?? tint(brand, 0.93), ...fontOf(text) }), 'title');
     } else {
       const total = l.role === 'total' || l.role === 'grand';
-      body.push(
-        l.cells.map((c, i) => ({
-          text: fitText(c.text, widths[i], fontSize),
-          noWrap: true,
-          alignment: c.align,
-          ...(c.label ? { color: MUTED } : {}),
-          ...(c.style?.color ? { color: c.style.color } : {}),
-          ...(c.style?.fill ? { fillColor: c.style.fill } : l.stripe && theme.zebra ? { fillColor: ZEBRA } : {}),
-          ...(c.style?.bold || total ? { bold: true } : {}),
-          ...(c.doubleUnderline ? { decoration: 'underline', decorationStyle: 'double' } : {}),
-        })),
+      push(
+        l.cells.map((c, i) => {
+          const text = fitText(c.text, widths[i], m.fontSize, m.charEm, !!c.style?.bold || total);
+          // a conditional colour wins, then a Form label's grey; otherwise the table's text colour (the node's)
+          const color = c.style?.color ?? (c.label ? MUTED : undefined);
+          return {
+            text,
+            noWrap: true,
+            alignment: c.align,
+            ...(color ? { color } : {}),
+            ...(c.style?.fill ? { fillColor: c.style.fill } : l.stripe && look.stripes ? { fillColor: ZEBRA } : {}),
+            ...(c.style?.bold || total ? { bold: true } : {}),
+            ...(c.doubleUnderline ? { decoration: 'underline', decorationStyle: 'double' } : {}),
+            ...fontOf(text),
+          };
+        }),
+        l.role === 'total' ? 'total' : l.role === 'grand' ? 'grand' : 'cells',
       );
-      kinds.push(l.role === 'total' ? 'total' : l.role === 'grand' ? 'grand' : 'cells');
     }
   }
-  if (!body.length) body.push(span({ text: '' }));
+  if (!body.length) push(span({ text: '' }), 'cells');
   return {
     table: { headerRows: grid.headers ? 1 : 0, widths, body },
-    fontSize,
+    font,
+    fontSize: m.fontSize,
+    ...(look.text ? { color: look.text } : {}),
     layout: {
       // a line under the header; above totals; under each row as the table style says
       hLineWidth: (i: number) => {
@@ -284,13 +327,46 @@ function placedGridPdf(ctx: ReportContext, grid: TableGrid, from: number, to: nu
         return theme.rowLines === 'none' || grid.form ? 0 : 0.4;
       },
       vLineWidth: () => 0,
-      hLineColor: (i: number) => (kinds[i - 1] === 'head' && !headerFill ? brand : kinds[i] === 'band' ? brand : theme.rowLines === 'light' ? '#ECEFF3' : LINE),
-      paddingTop: () => 2.2,
-      paddingBottom: () => 2.2,
+      // a header without a fill gets the brand-coloured rule under it
+      hLineColor: (i: number) => (kinds[i - 1] === 'head' && !look.headFill ? brand : kinds[i] === 'band' ? brand : theme.rowLines === 'light' ? '#ECEFF3' : LINE),
+      paddingLeft: () => padX,
+      paddingRight: () => padX,
+      paddingTop: padOf,
+      paddingBottom: padOf,
     },
   };
 }
 
+/** A line's height in em in pdfmake (ascender − descender): Times' and Courier's from their AFM metrics. */
+const PDF_LINE_EM: Record<string, number> = { Roboto: 1.1719, Times: 0.9, Courier: 0.786 };
+
+// The characters Windows-1252 has beyond Latin-1 (what the PDF standard fonts can print).
+const NOT_WIN_ANSI = /[^\u0000-\u00FF\u2013\u2014\u2018\u2019\u201A\u201C\u201D\u201E\u2020\u2021\u2022\u2026\u2030\u2039\u203A\u20AC\u2122\u0152\u0153\u0160\u0161\u017D\u017E\u0178\u0192\u02C6\u02DC]/;
+
+/** Whether the PDF standard fonts (Times, Courier) can print every character of a text. */
+function winAnsi(text: string): boolean {
+  return !NOT_WIN_ANSI.test(text);
+}
+
+/** The table fonts a plan uses besides Roboto: pdfmake loads those only when needed. */
+function standardFontsUsed(plan: PlacedPlan | undefined): Set<TableFont> {
+  const out = new Set<TableFont>();
+  for (const p of plan?.pages ?? []) for (const it of p.items) if (it.kind === 'table' && it.grid) out.add(tableFont(it.grid.style));
+  out.delete('sans');
+  return out;
+}
+
+/**
+ * pdfmake's Times / Courier (the PDF standard fonts: metrics only, nothing to embed). They
+ * register themselves only on a global pdfMake, which the module worker hasn't got, so buildPdf
+ * adds them itself (addFontContainer).
+ */
+async function standardFontContainers(fonts: Set<TableFont>): Promise<TFontContainer[]> {
+  return Promise.all([
+    ...(fonts.has('serif') ? [import('pdfmake/build/standard-fonts/Times').then((x) => x.default)] : []),
+    ...(fonts.has('mono') ? [import('pdfmake/build/standard-fonts/Courier').then((x) => x.default)] : []),
+  ]);
+}
 
 /** 5d: logo, title, subtitle, note and date on a page of its own. */
 function coverPage(ctx: ReportContext, generated: string, usableWidth: number): unknown[] {

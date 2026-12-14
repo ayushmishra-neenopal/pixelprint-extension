@@ -16,6 +16,7 @@ import type { ChartPicture } from '../charts/model';
 import type { CrossTable } from '../charts/crossTable';
 import { placedCharts, type PlacedItem, type PlacedPlan } from './placed';
 import { tableGrid, type TableGrid } from './placedTable';
+import { TABLE_FONTS, tableLook } from '../report/tableStyle';
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -738,6 +739,29 @@ function placedXlsxTable(ws: Worksheet, ctx: ReportContext, data: SheetData, gri
   const theme = themeOf(ctx.theme);
   const cols = grid.weights.length;
   const ink = argb(brandTextColor(ctx.brandColor));
+  // the table's look (its Table style, or the report's). A table without a style keeps Excel's
+  // own Calibri 11 as it always has: no font name or size, no row heights. With a style every
+  // font object carries its font and size, since setting cell.font replaces the whole object.
+  const look = tableLook(grid.style, theme, ctx.brandColor);
+  const m = grid.metrics;
+  const base = look.styled ? { name: TABLE_FONTS[look.font].office, family: TABLE_FONTS[look.font].excelFamily, size: m.fontSize } : {};
+  const text = look.text ? argb(look.text) : undefined;
+  // rows are shared with the visuals beside the table (and charts are placed counting 20 px
+  // rows), so a row only ever grows, never below Excel's 15 pt
+  const tall = (r: number, pt: number) => {
+    if (!look.styled) return;
+    const rw = ws.getRow(r);
+    rw.height = Math.max(rw.height ?? 15, pt);
+  };
+  if (look.styled && m.fontSize > 11) {
+    // big text: widen the table's own columns so words aren't cut and numbers don't show ####
+    // (weights are characters at Excel's 11 pt; monospace characters are wider)
+    const k = (m.fontSize / 11) * (look.font === 'mono' ? 1.15 : 1);
+    grid.weights.forEach((w, i) => {
+      const column = ws.getColumn(col + i);
+      column.width = Math.max(column.width ?? 9, Math.min(MAX_COL_WIDTH, w * k));
+    });
+  }
   // the table's columns (a grouping column becomes the bands) and their Excel formats
   const g = grid.form ? undefined : groupSheet(data);
   const columns = g?.columns ?? [];
@@ -757,14 +781,12 @@ function placedXlsxTable(ws: Worksheet, ctx: ReportContext, data: SheetData, gri
       const cell = ws.getCell(r, col + i);
       cell.value = h;
       cell.alignment = { wrapText: true, vertical: 'bottom', horizontal: grid.numeric[i] ? 'right' : 'left' };
-      if (theme.headerFill) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: brand } };
-        cell.font = { bold: true, color: { argb: argb(contrastText(ctx.brandColor)) } };
-      } else {
-        cell.font = { bold: true, color: { argb: ink } };
-        cell.border = { bottom: { style: 'medium', color: { argb: brand } } };
-      }
+      // no header fill (Minimal, unless the table sets one): the brand rule under it instead
+      cell.font = { ...base, bold: true, color: { argb: argb(look.headText) } };
+      if (look.headFill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(look.headFill) } };
+      else cell.border = { bottom: { style: 'medium', color: { argb: brand } } };
     });
+    tall(r, m.headerPt);
     r++;
   }
   // runs of data rows (for the colour scales: never over bands or totals)
@@ -775,7 +797,8 @@ function placedXlsxTable(ws: Worksheet, ctx: ReportContext, data: SheetData, gri
       if (cols > 1) ws.mergeCells(r, col, r, col + cols - 1);
       const cell = ws.getCell(r, col);
       cell.value = l.text;
-      cell.font = { bold: true, color: { argb: !band && l.style?.color ? argb(l.style.color) : ink } };
+      // bands and record headings keep the brand colours, in the table's font (a heading a size up)
+      cell.font = { ...base, ...(look.styled && !band ? { size: m.titleSize } : {}), bold: true, color: { argb: !band && l.style?.color ? argb(l.style.color) : ink } };
       const fill = band ? (theme.bandFill ? tintArgb(ctx.brandColor, 0.88) : undefined) : l.style?.fill ? argb(l.style.fill) : tintArgb(ctx.brandColor, 0.93);
       if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
       if (band && !theme.bandFill) cell.border = { bottom: { style: 'thin', color: { argb: brand } } };
@@ -793,15 +816,17 @@ function placedXlsxTable(ws: Worksheet, ctx: ReportContext, data: SheetData, gri
         cell.value = fmt && !grid.form && c.text && !(total && i === 0 && typeof c.value !== 'number') ? excelValue(numeric ? c.value : c.text, c.text, numeric ? fmt : { kind: 'text' } as ColumnFormat) : c.text;
         if (numeric && fmt.excelFormat) cell.numFmt = fmt.excelFormat;
         cell.alignment = { horizontal: c.align, vertical: 'top', ...(grid.form && !c.label ? { wrapText: true } : {}) };
-        const color = c.style?.color ? argb(c.style.color) : c.label ? MUTED : undefined;
+        // a conditional format's colour wins, then a Form label's grey, then the table's text colour
+        const color = c.style?.color ? argb(c.style.color) : c.label ? MUTED : text;
         const bold = !!c.style?.bold || total;
-        if (color || bold || c.doubleUnderline) cell.font = { ...(color ? { color: { argb: color } } : {}), ...(bold ? { bold: true } : {}), ...(c.doubleUnderline ? { underline: 'double' as const } : {}) };
-        const fill = c.style?.fill ? argb(c.style.fill) : l.stripe && theme.zebra ? 'FFF5F7FA' : undefined;
+        if (look.styled || color || bold || c.doubleUnderline) cell.font = { ...base, ...(color ? { color: { argb: color } } : {}), ...(bold ? { bold: true } : {}), ...(c.doubleUnderline ? { underline: 'double' as const } : {}) };
+        const fill = c.style?.fill ? argb(c.style.fill) : l.stripe && look.stripes ? 'FFF5F7FA' : undefined;
         if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
         if (total) cell.border = { top: { style: 'thin', color: { argb: LINE } } };
         else if (!grid.form && theme.rowLines !== 'none') cell.border = { bottom: { style: 'hair', color: { argb: LINE } } };
       });
     }
+    tall(r, m.rowPt);
     r++;
   }
   // background colour scales: Excel's own, so they follow the numbers if they're edited

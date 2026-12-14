@@ -2,6 +2,7 @@ import type { Column, DataTable, DataValue, GetSummaryDataOptions, Worksheet } f
 import type { SheetChart } from '../charts/model';
 import type { CondRule, ResolvedScale } from '../report/conditional';
 import type { FormatPreset } from '../report/formats';
+import type { TableStyle } from '../report/tableStyle';
 import { log } from '../log';
 import { isLongMeasures, pivotMeasures } from '../report/pivot';
 
@@ -38,6 +39,7 @@ export interface SheetData {
     pageBreakPerGroup: boolean; // 5a
     grandTotal: boolean; // 5a
     form?: { perLine: 1 | 2 | 3; pageBreak: boolean }; // 5f: present = Form layout
+    style?: TableStyle; // the table's font, text size and colours (absent: the report's look)
   }; // from the template
   chart?: SheetChart; // 5c: built from ALL the sheet's columns before the column settings apply
 }

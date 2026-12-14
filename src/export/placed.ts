@@ -10,12 +10,13 @@ import type { SheetData } from '../tableau/sheets';
 import type { PdfOptions } from './pdf';
 import type { ReportContext } from '../report/context';
 import { bandStarts, paginate, rowsLabel, tableGrid, type TableGrid } from './placedTable';
+import { DEFAULT_METRICS, type TableMetrics } from '../report/tableStyle';
 
 /** A block's heading line, in points (the builder draws the same). */
 export const HEAD_PT = 15;
-/** A table row, in points (7.5 pt text on one line). */
+/** A table row, in points (7.5 pt text on one line): a table's own text size changes it (TableGrid.metrics.rowPt). */
 export const ROW_PT = 14;
-/** A table's column header: up to two lines. */
+/** A table's column header: up to two lines (TableGrid.metrics.headerPt for a table's own size). */
 export const HEADER_PT = 23;
 /** The space kept around every placed visual (half on each side), so neighbours never touch. */
 export const GAP_PT = 8;
@@ -23,10 +24,132 @@ export const GAP_PT = 8;
 /** A block's box inside its grid cells (the gap taken off). */
 export const inset = (b: Box): Box => ({ x: b.x + GAP_PT / 2, y: b.y + GAP_PT / 2, width: b.width - GAP_PT, height: b.height - GAP_PT });
 
-/** A text cut to what fits a column of `width` points at `fontSize` (one line), with "…". */
-export function fitText(text: string, width: number, fontSize: number): string {
-  const max = Math.max(3, Math.floor(width / (fontSize * 0.52)));
-  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+// Character widths in hundredths of an em for ' ' to '~', each the wider of Roboto and Times (the
+// PDF's sans and serif table fonts; Office's Calibri and Times New Roman are no wider), so a text
+// cut to these never runs past its column in either font. Bold: Roboto Medium and Times Bold.
+// prettier-ignore
+const EM_REGULAR = [25,34,41,62,57,84,78,34,35,35,50,57,25,34,27,42,57,57,57,57,57,57,57,57,57,57,28,28,57,57,57,48,93,73,67,67,73,62,56,73,73,34,56,73,62,89,73,73,64,73,67,60,62,73,73,95,73,73,62,34,42,34,47,50,34,55,57,53,57,54,35,57,56,28,28,51,28,88,56,58,57,57,34,52,33,56,50,76,50,50,50,48,25,48,69];
+// prettier-ignore
+const EM_BOLD = [25,34,56,61,57,100,84,34,35,35,50,57,25,34,28,40,57,57,57,57,57,57,57,57,57,57,34,34,57,57,57,50,93,73,67,73,73,67,62,78,78,39,56,78,67,95,73,78,64,78,73,61,67,73,73,100,73,73,67,34,42,34,59,50,34,54,57,53,57,54,36,57,56,28,34,56,28,88,56,57,57,57,45,52,34,56,50,75,51,50,51,40,25,40,67];
+/** "…": Times' is a full em (Roboto's 0.67). */
+const ELLIPSIS_EM = 1;
+/** Courier's every character (monospace tables: TableMetrics.charEm 0.6). */
+const MONO_EM = 0.6;
+
+/** One character's width in em in the proportional fonts: accented letters as their base letter, wide (CJK) ones a full em. */
+function propEm(ch: string, bold: boolean): number {
+  let code = ch.codePointAt(0) ?? 32;
+  if (code > 126) code = ch.normalize('NFD').codePointAt(0) ?? code;
+  if (code >= 32 && code <= 126) return (bold ? EM_BOLD : EM_REGULAR)[code - 32] / 100;
+  return code >= 0x2e80 ? 1 : 0.75;
+}
+
+/**
+ * Each character's width in em. Monospace (charEm 0.6) is Courier's 0.6, unless the text has a
+ * character Courier lacks: the PDF then prints the whole cell in Roboto (pdf.ts), so it's measured so.
+ */
+function emsOf(text: string, charEm: number, bold: boolean): number[] {
+  const chars = [...text];
+  if (charEm >= MONO_EM && chars.every((c) => (c.codePointAt(0) ?? 0) <= 0xff)) return chars.map(() => MONO_EM);
+  return chars.map((c) => propEm(c, bold));
+}
+const sum = (xs: number[]) => xs.reduce((a, x) => a + x, 0);
+
+/** The longest start of `text` that fits `room` em with `tail` em ("…") after it (one character at least). */
+function cutTo(text: string, room: number, charEm: number, bold: boolean, tail = ELLIPSIS_EM): string {
+  const chars = [...text];
+  const ems = emsOf(text, charEm, bold);
+  let n = 0;
+  for (let w = 0; n < chars.length && w + ems[n] + tail <= room; ) w += ems[n++];
+  return chars.slice(0, Math.max(1, n)).join('');
+}
+
+/**
+ * A text cut to what fits a column of `width` points at `fontSize` (one line), with "…".
+ * `charEm`: the font's average character width in em (TableMetrics.charEm: 0.6 for monospace).
+ * Never longer than the average allows (so ordinary text is cut exactly as it always was), and
+ * never wider than the characters' own widths: a run of capitals is wider than the average and
+ * would otherwise run into the next column. `bold`: the line is drawn bold (bands, totals).
+ */
+export function fitText(text: string, width: number, fontSize: number, charEm = 0.52, bold = false): string {
+  const max = Math.max(3, Math.floor(width / (fontSize * charEm)));
+  const room = width / fontSize;
+  if (text.length <= max && sum(emsOf(text, charEm, bold)) <= room) return text;
+  const byCount = text.slice(0, max - 1);
+  const byWidth = cutTo(text, room, charEm, bold);
+  return `${(byWidth.length < byCount.length ? byWidth : byCount).trimEnd()}…`;
+}
+
+/**
+ * Where a line may break, as pdfmake's Unicode line breaking finds it for the characters column
+ * headers have: after a space, after - / ? ! | } – unless a digit or a space follows ("Sub-" |
+ * "Category", but "10-20" stays whole), and on both sides of —. Each piece keeps its spaces.
+ */
+function breakPieces(text: string): string[] {
+  const out: string[] = [];
+  const chars = [...text];
+  let cur = '';
+  chars.forEach((c, i) => {
+    const next = chars[i + 1] ?? '';
+    if (c === '—' && cur && !cur.endsWith(' ')) {
+      out.push(cur);
+      cur = '';
+    }
+    cur += c;
+    if (c === ' ' ? next !== ' ' : /[-/?!|}–—]/.test(c) && next !== '' && !/[\s\d]/.test(next)) {
+      out.push(cur);
+      cur = '';
+    }
+  });
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
+ * A column header (bold) cut to what fits two lines of its column: a header row is two lines
+ * high, so a third line would push the table past its box. The text is wrapped the way pdfmake
+ * wraps it (as much as fits on a line, breaking where breakPieces says, a piece longer than a
+ * whole line broken inside it), with the widths above, which are never narrower than the fonts'
+ * own: if this fits two lines, the PDF's wrap does too, and Word's and PowerPoint's (Calibri is
+ * narrower). When it doesn't, the second line ends in "…".
+ */
+export function fitHeader(text: string, width: number, fontSize: number, charEm = 0.52): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat) return text;
+  const room = width / fontSize;
+  const widthOf = (s: string) => sum(emsOf(s, charEm, true));
+  const pieces = breakPieces(flat);
+  const lines: string[] = [];
+  let line = '';
+  let w = 0; // the line's width with its trailing space (which doesn't count at the line's end)
+  while (pieces.length && lines.length < 3) {
+    const piece = pieces[0];
+    const pw = widthOf(piece);
+    const inked = widthOf(piece.trimEnd());
+    if (!line && inked > room) {
+      // longer than a whole line: broken inside, after as many characters as fit
+      const part = cutTo(piece, room, charEm, true, 0);
+      lines.push(part);
+      pieces[0] = piece.slice(part.length);
+      if (!pieces[0].trim()) pieces.shift();
+    } else if (!line || w + inked <= room) {
+      line += piece;
+      w += pw;
+      pieces.shift();
+    } else {
+      lines.push(line);
+      line = '';
+      w = 0;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length <= 2) return text.includes('\n') ? flat : text;
+  // two lines: the first as it wraps, the rest cut to the second with "…" (without it in a
+  // column too narrow for even one character and the "…")
+  const first = lines[0];
+  const rest = flat.slice(first.length).trimStart();
+  const second = cutTo(rest, room, charEm, true).trimEnd();
+  return widthOf(second) + ELLIPSIS_EM <= room ? `${first}${second}…` : `${first}${cutTo(rest, room, charEm, true, 0).trimEnd()}`;
 }
 
 export interface Box {
@@ -74,11 +197,12 @@ export interface PlacedSource {
   problem?: string;
 }
 
-/** How many table rows fit a box (one line each, under the heading and the column header). */
-export const rowsThatFit = (height: number): number => Math.max(1, Math.floor((height - HEAD_PT - HEADER_PT - 2) / ROW_PT));
+/** How many table rows fit a box (one line each, under the heading and the column header), at a table's sizes. */
+export const rowsThatFit = (height: number, m: TableMetrics = DEFAULT_METRICS): number => Math.max(1, Math.floor((height - HEAD_PT - m.headerPt - 2) / m.rowPt));
 
-/** How many table lines fit a box: a Form has no column header. */
-export const linesThatFit = (height: number, header: boolean): number => (header ? rowsThatFit(height) : Math.max(1, Math.floor((height - HEAD_PT - 2) / ROW_PT)));
+/** How many table lines fit a box: a Form has no column header. `m`: the table's sizes (TableGrid.metrics). */
+export const linesThatFit = (height: number, header: boolean, m: TableMetrics = DEFAULT_METRICS): number =>
+  header ? rowsThatFit(height, m) : Math.max(1, Math.floor((height - HEAD_PT - 2) / m.rowPt));
 
 /** Pages, boxes and table slices for a layout; `sources` is keyed by block id. */
 export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<string, PlacedSource>, ctx: ReportContext): PlacedPlan {
@@ -118,7 +242,7 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
       const table = { ...data, chart: undefined };
       const grid = tableGrid(table, ctx);
       const header = !grid.form;
-      const slices = paginate(grid, linesThatFit(box.height, header), linesThatFit(full.height, header));
+      const slices = paginate(grid, linesThatFit(box.height, header, grid.metrics), linesThatFit(full.height, header, grid.metrics));
       const item: PlacedItem = { box, title, continued: false, kind: 'table', data: table, grid, lineFrom: slices[0].from, lineTo: slices[0].to, rowsText: rowsLabel(grid, slices[0].from, slices[0].to), full: table };
       here.push(item);
       carry.push({ block: block.id, item, slices, box });

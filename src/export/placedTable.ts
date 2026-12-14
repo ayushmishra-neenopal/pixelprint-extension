@@ -8,6 +8,7 @@ import type { ReportContext } from '../report/context';
 import type { CellStyle } from '../report/conditional';
 import { buildFormModel, buildSheetModel, formLines, type ModelCell } from '../report/model';
 import type { SheetData } from '../tableau/sheets';
+import { cleanTableStyle, tableMetrics, type TableMetrics, type TableStyle } from '../report/tableStyle';
 
 export type GridLine =
   /** a group's band across the table: "Currency: EUR (12 rows)"; `first`: the first group */
@@ -34,14 +35,20 @@ export interface TableGrid {
   /** a new page for each group (Table) or each record (Form) */
   breakEach: 'group' | 'record' | undefined;
   form: boolean;
+  /** the table's own look (builder: Table style); absent: the report's */
+  style?: TableStyle;
+  /** its sizes (text size, row and header heights): every format splits it into pages with these */
+  metrics: TableMetrics;
 }
 
 /** A sheet's data (columns applied) as lines. */
 export function tableGrid(data: SheetData, ctx: ReportContext): TableGrid {
-  return data.layout?.form ? formGrid(data, ctx) : rowsGrid(data, ctx);
+  const style = cleanTableStyle(data.layout?.style);
+  const grid = data.layout?.form ? formGrid(data, ctx) : rowsGrid(data, ctx);
+  return { ...grid, ...(style ? { style } : {}), metrics: tableMetrics(style) };
 }
 
-function rowsGrid(data: SheetData, ctx: ReportContext): TableGrid {
+function rowsGrid(data: SheetData, ctx: ReportContext): Omit<TableGrid, 'metrics'> {
   const m = buildSheetModel(data, ctx);
   const lines: GridLine[] = [];
   let n = 0;
@@ -62,7 +69,7 @@ function rowsGrid(data: SheetData, ctx: ReportContext): TableGrid {
   };
 }
 
-function formGrid(data: SheetData, ctx: ReportContext): TableGrid {
+function formGrid(data: SheetData, ctx: ReportContext): Omit<TableGrid, 'metrics'> {
   const m = buildFormModel(data, ctx);
   const per = m.perLine;
   const lines: GridLine[] = [];

@@ -23,10 +23,13 @@ import { buildPptxPlaced } from '../../src/export/pptx';
 import { buildDocxPlaced } from '../../src/export/docx';
 import { buildWorkbookPlaced } from '../../src/export/xlsx';
 import { buildCsvExport } from '../../src/export/csv';
-import { drawPlacedCharts, planPlaced, type PlacedPlan, type PlacedSource } from '../../src/export/placed';
+import { drawPlacedCharts, fitHeader, HEAD_PT, linesThatFit, planPlaced, type PlacedItem, type PlacedPlan, type PlacedSource } from '../../src/export/placed';
 import { checkPdf } from '../../src/report/quality';
 import type { ReportContext } from '../../src/report/context';
 import { applyColumns, defaultColumn, type ChartSetting, type SheetSetting } from '../../src/report/template';
+import { DEFAULT_METRICS, TABLE_FONTS, tableLook, tableMetrics, type TableStyle } from '../../src/report/tableStyle';
+import type { GridLine } from '../../src/export/placedTable';
+import { themeOf } from '../../src/report/theme';
 import { presetExcelFormat, presetText, shortNumber, PRESETS, type FormatPreset } from '../../src/report/formats';
 import { pivotMeasures } from '../../src/report/pivot';
 import { applyReportFilters, type ReportFilter } from '../../src/report/reportFilters';
@@ -587,6 +590,29 @@ const textBlock = (col: number, span: number, row: number, rows: number, text: s
   text: { size: 11, paragraphs: [{ runs: [{ text, bold: true }], align: 'left' }, { runs: [{ text: 'Second paragraph with ' }, { text: 'italic', italic: true }, { text: ' and colour', color: '#C0392B' }], bullet: true }] },
 });
 
+/**
+ * A table block with its own settings, as the builder's right panel saves them (LayoutBlock.setting):
+ * the sheet's settings with a Table style (font, size, colours, stripes) and any other changes.
+ */
+const styledBlock = (sheetName: string, col: number, span: number, row: number, rows: number, style: TableStyle, extra: Partial<SheetSetting> = {}): LayoutBlock =>
+  block(sheetName, 'table', col, span, row, rows, { setting: { ...settingFor(byName.get(sheetName)!, 'table'), ...extra, style } });
+
+// the per-table formatting reports (section 5 reads their files back)
+const LONG = 'Transactions (long table)';
+const SERIF_12: TableStyle = { font: 'serif', size: 12, text: '#C0392B', headFill: '#2E7D32', headText: '#FFFFFF', stripes: false };
+const MONO_6: TableStyle = { font: 'mono', size: 6, stripes: true };
+// a Form: each rep's record under its name, the two numbers as label / value pairs
+const FORM_STYLE: TableStyle = { font: 'serif', size: 10, text: '#6A1B9A' };
+const FORM_SHEET = 'Quota vs Credited (scatter)';
+const formSetting = (): Partial<SheetSetting> => ({
+  layout: 'form',
+  formPerLine: 2,
+  columns: settingFor(byName.get(FORM_SHEET)!, 'table').columns.map((c) => (c.name === 'Rep' ? { ...c, recordTitle: true } : c)),
+});
+const BESIDE_14: TableStyle = { size: 14, text: '#0B5394' };
+const besideTable = styledBlock(LONG, 0, 6, 0, 24, BESIDE_14);
+const MINIMAL_FILL: TableStyle = { headFill: '#8E44AD' };
+
 interface Report {
   name: string;
   layout: ReportLayout;
@@ -667,6 +693,43 @@ const reports: Report[] = [
     page: { pageSize: 'A4', orientation: 'landscape' },
     layout: { pages: [{ id: 'p1', blocks: fixtures.slice(0, 9).map((f, i) => block(f.name, 'tableau', (i % 3) * 4, 4, Math.floor(i / 3) * 8, 8)) }, { id: 'p2', blocks: [] }] },
   },
+  {
+    // the long table full width without a style: today's look, the yardstick for the styled ones
+    name: 'long-table',
+    page: { pageSize: 'A4', orientation: 'portrait' },
+    layout: { pages: [{ id: 'p1', blocks: [block(LONG, 'table', 0, 12, 0, 24)] }] },
+  },
+  {
+    // per-table formatting: serif 12 pt in own colours without stripes; monospace 6 pt striped; a styled Form
+    name: 'styled-tables',
+    page: { pageSize: 'A4', orientation: 'portrait' },
+    layout: {
+      pages: [
+        { id: 'p1', blocks: [styledBlock(LONG, 0, 12, 0, 24, SERIF_12)] },
+        { id: 'p2', blocks: [styledBlock(LONG, 0, 12, 0, 24, MONO_6)] },
+        { id: 'p3', blocks: [styledBlock(FORM_SHEET, 0, 12, 0, 24, FORM_STYLE, formSetting())] },
+      ],
+    },
+  },
+  {
+    // a 14 pt table at half width beside a chart: Excel rows shared with the chart, and the table's
+    // first continuation page has a visual of its own beside it
+    name: 'styled-beside-chart',
+    page: { pageSize: 'A4', orientation: 'landscape' },
+    layout: {
+      pages: [
+        { id: 'p1', blocks: [besideTable, block('Net Revenue Timeline', 'chart', 6, 6, 0, 12)] },
+        { id: 'p2', continues: { block: besideTable.id, part: 1, col: 0, span: 6 }, blocks: [block('Where Revenue Comes From', 'chart', 6, 6, 0, 12)] },
+      ],
+    },
+  },
+  {
+    // the Minimal report style has no header fill: a table's own header fill wins over it
+    name: 'styled-minimal-headfill',
+    page: { pageSize: 'A4', orientation: 'portrait' },
+    ctx: { theme: 'minimal' },
+    layout: { pages: [{ id: 'p1', blocks: [styledBlock(LONG, 0, 12, 0, 24, MINIMAL_FILL)] }] },
+  },
 ];
 
 function contextFor(r: Report): ReportContext {
@@ -695,6 +758,15 @@ function sourcesFor(layout: ReportLayout): Map<string, PlacedSource> {
     for (const b of p.blocks) {
       if (b.source.kind !== 'sheet') continue;
       const got = built.get(b.source.sheet)?.get(b.show);
+      const f = byName.get(b.source.sheet);
+      if (b.setting && f) {
+        // the block's own settings (builder's right panel) over the sheet's, as main.ts settingFor does:
+        // its columns, layout and Table style; the chart (other "show as") stays the one built for it
+        const data = applyColumns(f.raw, { ...settingFor(f, b.show), ...b.setting });
+        if (b.show !== 'table' && got?.chart) data.chart = got.chart;
+        out.set(b.id, { title: b.source.sheet, data: { ...data, displayName: b.source.sheet } });
+        continue;
+      }
       out.set(b.id, got ? { title: b.source.sheet, data: { ...got.data, displayName: b.source.sheet } } : { title: b.source.sheet, data: undefined, problem: 'missing' });
     }
   return out;
@@ -756,6 +828,9 @@ async function officeXmlOk(bytes: Uint8Array): Promise<string[]> {
 }
 
 console.log('\n3. Placed reports → PDF, Word, PowerPoint, Excel, CSV');
+/** Each report's plan and files, for the checks after this section (per-table formatting). */
+type Format = 'pdf' | 'docx' | 'pptx' | 'xlsx';
+const outputs = new Map<string, { report: Report; ctx: ReportContext; plan: PlacedPlan; files: Partial<Record<Format, Uint8Array>> }>();
 for (const r of reports) {
   const ctx = contextFor(r);
   const area = `report "${r.name}"`;
@@ -766,6 +841,8 @@ for (const r of reports) {
     check(false, 'blocker', area, 'plans', errText(e));
     continue;
   }
+  const out = { report: r, ctx, plan, files: {} as Partial<Record<Format, Uint8Array>> };
+  outputs.set(r.name, out);
   const ov = overlaps(plan);
   check(ov.length === 0, 'major', area, 'no two visuals overlap on a page', ov.slice(0, 4).join('; '));
   check(plan.pages.every((p) => p.items.every((it) => it.box.x >= 0 && it.box.y >= 0 && it.box.x + it.box.width <= plan.geometry.width + 0.5 && it.box.y + it.box.height <= plan.geometry.height + 0.5)), 'major', area, 'every visual inside its page');
@@ -777,6 +854,7 @@ for (const r of reports) {
     const { blob, pageCount } = await buildPdf(ctx, [], r.page, pdfPlan);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     writeFileSync(join(OUT, `${r.name}.pdf`), bytes);
+    out.files.pdf = bytes;
     const q = await checkPdf(blob, pageCount);
     check(!q.some((x) => x.level === 'error'), 'major', area, 'PDF passes its own quality check', q.map((x) => x.message).join('; '));
     const text = (await pdfText(bytes)).join('\n');
@@ -802,6 +880,7 @@ for (const r of reports) {
     try {
       const bytes = await build();
       writeFileSync(join(OUT, `${r.name}.${ext}`), bytes);
+      out.files[ext as Format] = bytes;
       const bad = await officeXmlOk(bytes);
       check(bad.length === 0, 'major', area, `${ext} XML is well-formed`, bad.slice(0, 3).join(' | '));
       if (ext === 'xlsx') {
@@ -844,6 +923,423 @@ for (const r of reports) {
     check(false, 'blocker', area, 'CSV builds', errText(e));
   }
 }
+
+// ---------------------------------------------------------------- 5. per-table formatting (Table style)
+
+// The builder's Table style (font, text size, colours, stripes) of a table visual, read back from
+// every format and compared with what the plan says. The yardstick is 'long-table': the same
+// table without a style, which must look and split exactly as before.
+console.log('\n5. Per-table formatting: font, text size, colours, stripes');
+
+/** Mismatches gathered per (report, format, property): one check each, with the first few cases. */
+const tally = new Map<string, { area: string; title: string; n: number; bad: string[] }>();
+function note(area: string, title: string, ok: boolean, detail: string): void {
+  const key = `${area}|${title}`;
+  const t = tally.get(key) ?? { area, title, n: 0, bad: [] };
+  t.n++;
+  if (!ok) t.bad.push(detail);
+  tally.set(key, t);
+}
+const hex6 = (c: string | undefined) => (c ?? '').replace('#', '').toUpperCase();
+const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
+const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** A table item's lines on its page. */
+const sliceOf = (it: PlacedItem) => it.grid!.lines.slice(it.lineFrom ?? 0, it.lineTo ?? it.grid!.lines.length);
+/** A known body cell of a line: a Table row's first cell, a Form line's first value (labels are muted). */
+function knownCell(l: GridLine) {
+  if (l.kind !== 'cells') return undefined;
+  const c = l.role === 'pair' ? l.cells.find((x) => !x.label && x.text.trim()) : l.cells[0];
+  return c && c.text.trim() ? c : undefined;
+}
+const firstKnown = (it: PlacedItem) => sliceOf(it).map(knownCell).find((c) => c);
+const lastKnown = (it: PlacedItem) => [...sliceOf(it)].reverse().map(knownCell).find((c) => c);
+/** The text a format may show for a cell: whole, or cut to its column with "…" (fitText). */
+function shownAs(text: string): string[] {
+  const out = [text];
+  for (let n = text.length - 1; n >= Math.min(3, text.length); n--) out.push(`${text.slice(0, n).trimEnd()}…`);
+  return out;
+}
+/** Where a cell's text is in an Office XML part (the first place: the page's first row), or -1. */
+function findText(xml: string, text: string): number {
+  for (const t of shownAs(text)) {
+    const at = xml.indexOf(`>${xmlEsc(t)}<`);
+    if (at >= 0) return at + 1;
+  }
+  return -1;
+}
+/** The innermost <tag> element around `at`. */
+function around(xml: string, at: number, tag: string): { start: number; xml: string } | undefined {
+  const start = Math.max(xml.lastIndexOf(`<${tag}>`, at), xml.lastIndexOf(`<${tag} `, at));
+  const end = xml.indexOf(`</${tag}>`, at);
+  return start < 0 || end < 0 ? undefined : { start, xml: xml.slice(start, end + tag.length + 3) };
+}
+/** The first <tag> element at or after `from`. */
+function firstFrom(xml: string, from: number, tag: string): string | undefined {
+  const a = xml.indexOf(`<${tag}>`, from);
+  const b = xml.indexOf(`<${tag} `, from);
+  const start = a < 0 ? b : b < 0 ? a : Math.min(a, b);
+  if (start < 0) return undefined;
+  const end = xml.indexOf(`</${tag}>`, start);
+  return end < 0 ? undefined : xml.slice(start, end + tag.length + 3);
+}
+
+interface PdfTextItem { str: string; x: number; y: number; w: number; size: number; family: string }
+interface PdfPageRead { items: PdfTextItem[]; runs: Array<{ text: string; color: string; size: number }>; fills: Set<string> }
+/** Each page's text (position top-down, size, font family) and drawn runs (colour, size) from the operator list. */
+async function readPdf(bytes: Uint8Array): Promise<PdfPageRead[]> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const ops = new Map(Object.entries(pdfjs.OPS).map(([k, v]) => [v as number, k]));
+  const pdf = await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+  const pages: PdfPageRead[] = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const height = page.view[3] - page.view[1];
+    const tc = await page.getTextContent();
+    const styles = tc.styles as Record<string, { fontFamily?: string }>;
+    const items: PdfTextItem[] = tc.items.flatMap((it) =>
+      'str' in it ? [{ str: it.str, x: it.transform[4], y: height - it.transform[5], w: it.width, size: Math.hypot(it.transform[2], it.transform[3]), family: styles[it.fontName]?.fontFamily ?? '' }] : [],
+    );
+    const list = await page.getOperatorList();
+    const runs: PdfPageRead['runs'] = [];
+    const fills = new Set<string>();
+    let fill = '#000000';
+    let size = 0;
+    const stack: string[] = [];
+    list.fnArray.forEach((fn, i) => {
+      const op = ops.get(fn);
+      const args = list.argsArray[i] as unknown[];
+      if (op === 'save') stack.push(fill);
+      else if (op === 'restore') fill = stack.pop() ?? fill;
+      else if (op === 'setFillRGBColor') fills.add((fill = String(args[0]).toLowerCase()));
+      else if (op === 'setFont') size = Number(args[1]);
+      else if (op === 'showText') runs.push({ text: (args[0] as unknown[]).map((g) => (g && typeof g === 'object' && 'unicode' in g ? String((g as { unicode: string }).unicode) : '')).join(''), color: fill, size });
+    });
+    pages.push({ items, runs, fills });
+  }
+  return pages;
+}
+
+/** The drawn run a text item starts with (pdf.js joins the runs of a line: "Transaction " + "ID"), at the table's size. */
+const runOf = (page: PdfPageRead, item: PdfTextItem) =>
+  page.runs.find((r) => r.text.trim() && item.str.trim().startsWith(r.text.trim()) && near(r.size, item.size, 0.3)) ?? page.runs.find((r) => r.text.trim() && item.str.trim().startsWith(r.text.trim()));
+
+/** PowerPoint's points-to-slide scale for a plan (as pptx.ts slideFit: the page's usable area in the slide body). */
+function slideScale(plan: PlacedPlan): number {
+  const g = plan.geometry;
+  const W = g.width / 72;
+  const H = g.height / 72;
+  return Math.min((W - 2 * 0.45) / (g.usable.width / 72), (H - 0.55 - 0.7) / (g.usable.height / 72));
+}
+
+const FAMILY: Record<string, (family: string) => boolean> = {
+  sans: (f) => f === 'sans-serif' || /roboto/i.test(f),
+  serif: (f) => f === 'serif' || /times/i.test(f),
+  mono: (f) => f === 'monospace' || /courier/i.test(f),
+};
+
+const styledReports = ['long-table', 'styled-tables', 'styled-beside-chart', 'styled-minimal-headfill'];
+for (const name of styledReports) {
+  const o = outputs.get(name);
+  if (!o) {
+    check(false, 'blocker', 'table style', `report "${name}" was planned and exported`, 'missing (see section 3)');
+    continue;
+  }
+  const { plan, ctx, files } = o;
+  const theme = themeOf(ctx.theme);
+  const area = name === 'long-table' ? 'table style (default)' : `table style "${name}"`;
+  const tables = plan.pages.flatMap((p, pi) => p.items.filter((it) => it.kind === 'table' && it.grid).map((it) => ({ it, pi, grid: it.grid!, m: it.grid!.metrics, look: tableLook(it.grid!.style, theme, ctx.brandColor) })));
+  const what = (t: (typeof tables)[number]) => `page ${t.pi + 1} ${t.grid.form ? 'form' : 'table'} ${t.m.fontSize} pt`;
+
+  // the plan: the block's own style reaches the grid, its sizes come from tableMetrics, every slice fits its box
+  for (const t of tables) {
+    const want = tableMetrics(t.grid.style);
+    note(area, 'plan: grid metrics are tableMetrics(style)', JSON.stringify(t.m) === JSON.stringify(want), `${what(t)}: ${JSON.stringify(t.m)}`);
+    const lines = (t.it.lineTo ?? 0) - (t.it.lineFrom ?? 0);
+    const cap = linesThatFit(t.it.box.height, !t.grid.form, t.m);
+    note(area, 'plan: every slice ≤ linesThatFit at its size', lines <= cap, `${what(t)}: ${lines} lines, ${cap} fit`);
+  }
+  if (name === 'long-table') {
+    const t = tables[0];
+    check(!!t && !t.grid.style && t.m.fontSize === 7.5 && t.m.rowPt === 14 && t.m.headerPt === 23 && t.m.padY === 2.2, 'major', area, 'an unstyled table keeps 7.5 pt, rows 14 pt, header 23 pt', JSON.stringify(t?.m));
+  } else {
+    const own = tables.filter((t) => t.it.title === LONG || t.it.title === FORM_SHEET);
+    check(own.length > 0 && own.every((t) => !!t.grid.style), 'major', area, "every styled block's table carries its style (sourcesFor honours block.setting)", own.filter((t) => !t.grid.style).map(what).join(', '));
+  }
+
+  // PDF
+  if (files.pdf) {
+    const pages = await readPdf(files.pdf);
+    note(area, 'PDF: page count == plan pages', pages.length === plan.pages.length, `${pages.length} PDF pages, ${plan.pages.length} planned`);
+    for (const t of tables) {
+      const page = pages[t.pi];
+      if (!page) continue;
+      const b = t.it.box;
+      const inX = (i: PdfTextItem) => i.x >= b.x - 1 && i.x < b.x + b.width;
+      const inBox = (i: PdfTextItem) => inX(i) && i.y >= b.y && i.y <= b.y + b.height + 2;
+      const cell = firstKnown(t.it);
+      if (cell) {
+        const forms = shownAs(cell.text);
+        const hit = page.items.filter((i) => inBox(i) && forms.includes(i.str.trim())).sort((a, c) => a.y - c.y)[0];
+        if (!hit) note(area, 'PDF: known cell found', false, `${what(t)}: "${cell.text}" not on the page`);
+        else {
+          note(area, 'PDF: known cell found', true, '');
+          note(area, 'PDF: body text height ≈ size (±0.3)', near(hit.size, t.m.fontSize, 0.3), `${what(t)}: "${hit.str}" is ${hit.size.toFixed(2)} pt`);
+          note(area, `PDF: body font family`, FAMILY[t.look.font](hit.family), `${what(t)}: "${hit.str}" in ${hit.family}, want ${TABLE_FONTS[t.look.font].pdf}`);
+          const run = runOf(page, hit);
+          const color = (cell.style?.color ?? t.look.text ?? '#1F2933').toLowerCase();
+          note(area, 'PDF: body text colour', run?.color === color, `${what(t)}: "${hit.str}" drawn in ${run?.color}, want ${color}`);
+        }
+      }
+      // the last row of the slice still inside the box (rows as tall as planned, nothing pushed over)
+      const last = lastKnown(t.it);
+      if (last) {
+        const forms = shownAs(last.text);
+        const hit = page.items.filter((i) => inX(i) && i.y >= b.y && forms.includes(i.str.trim())).sort((a, c) => c.y - a.y)[0];
+        note(area, "PDF: the slice's last row is inside its box", !!hit && hit.y <= b.y + b.height + 1, `${what(t)}: "${last.text}" ${hit ? `at y ${hit.y.toFixed(1)}, box ends ${(b.y + b.height).toFixed(1)}` : 'not on the page'}`);
+      }
+      // no text running out of the box on the right
+      const wide = page.items.filter((i) => i.str.trim() && inBox(i) && i.x + i.w > b.x + b.width + 1.5);
+      // nor into the next cell: texts on one line (same baseline) don't overlap (a cut too long for the font)
+      const byLine = new Map<number, PdfTextItem[]>();
+      for (const i of page.items) if (i.str.trim() && inBox(i)) byLine.set(Math.round(i.y * 2), [...(byLine.get(Math.round(i.y * 2)) ?? []), i]);
+      const clash: string[] = [];
+      for (const row of byLine.values()) {
+        row.sort((a, c) => a.x - c.x);
+        for (let k = 1; k < row.length; k++) if (row[k - 1].x + row[k - 1].w > row[k].x + 1) clash.push(`"${row[k - 1].str.slice(0, 16)}" runs ${(row[k - 1].x + row[k - 1].w - row[k].x).toFixed(1)} pt into "${row[k].str.slice(0, 16)}"`);
+      }
+      note(area, 'PDF: cells on a line do not overlap', clash.length === 0, `${what(t)}: ${clash.slice(0, 2).join('; ')}`);
+      note(area, 'PDF: no text runs outside its block (x + width)', wide.length === 0,`${what(t)}: ${wide.slice(0, 2).map((i) => `"${i.str.slice(0, 20)}" ends ${(i.x + i.w).toFixed(1)} > ${(b.x + b.width).toFixed(1)}`).join('; ')}`);
+      if (t.grid.headers) {
+        const top = b.y + HEAD_PT;
+        const head = page.items.filter((i) => i.str.trim() && inX(i) && i.y >= top - 1 && i.y <= top + t.m.headerPt + 1);
+        note(area, 'PDF: header text found', head.length > 0, `${what(t)}: nothing between y ${top.toFixed(1)} and ${(top + t.m.headerPt).toFixed(1)}`);
+        if (head.length) {
+          note(area, 'PDF: header text height ≈ size (±0.3)', head.every((i) => near(i.size, t.m.fontSize, 0.3)), `${what(t)}: ${head.map((i) => `${i.str.trim()} ${i.size.toFixed(2)}`).slice(0, 3).join(', ')}`);
+          note(area, 'PDF: header font family', head.every((i) => FAMILY[t.look.font](i.family)), `${what(t)}: ${head[0].family}`);
+          const run = runOf(page, head[0]);
+          note(area, 'PDF: header text colour', run?.color === t.look.headText.toLowerCase(), `${what(t)}: "${head[0].str.trim()}" in ${run?.color}, want ${t.look.headText}`);
+        }
+        if (t.look.headFill) note(area, 'PDF: header fill drawn', page.fills.has(t.look.headFill.toLowerCase()), `${what(t)}: no ${t.look.headFill} fill on the page`);
+      }
+      // stripes: the zebra fill only where the table asks for it (pages holding nothing but this table)
+      if (page.items.length && plan.pages[t.pi].items.length === 1 && sliceOf(t.it).filter((l) => l.kind === 'cells' && l.stripe).length > 0) {
+        note(area, `PDF: stripes ${t.look.stripes ? 'drawn' : 'not drawn'}`, page.fills.has('#f5f7fa') === t.look.stripes, `${what(t)}: zebra fill ${page.fills.has('#f5f7fa') ? 'present' : 'absent'}`);
+      }
+      if (t.grid.form) {
+        const title = sliceOf(t.it).find((l) => l.kind === 'title');
+        const hit = title && page.items.find((i) => inBox(i) && shownAs(title.text).includes(i.str.trim()));
+        if (title) note(area, 'PDF: Form record title at titleSize (±0.3)', !!hit && near(hit.size, t.m.titleSize, 0.3), `${what(t)}: "${title.text}" ${hit ? `${hit.size.toFixed(2)} pt, want ${t.m.titleSize}` : 'not found'}`);
+      }
+    }
+  }
+
+  // PowerPoint: slide i = plan page i (no cover or contents in these reports)
+  if (files.pptx) {
+    const zip = await JSZip.loadAsync(files.pptx);
+    const slides = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f)).sort((a, c) => Number(a.match(/(\d+)\.xml$/)![1]) - Number(c.match(/(\d+)\.xml$/)![1]));
+    note(area, 'PPTX: slide count == plan pages', slides.length === plan.pages.length, `${slides.length} slides, ${plan.pages.length} planned`);
+    const scale = slideScale(plan);
+    const today = Math.round(Math.max(6.5, 7.5 * scale) * 100);
+    for (const t of tables) {
+      const file = slides[t.pi];
+      const cell = firstKnown(t.it);
+      if (!file || !cell) continue;
+      const xml = await zip.file(file)!.async('string');
+      const at = findText(xml, cell.text);
+      const tc = at >= 0 ? around(xml, at, 'a:tc') : undefined;
+      note(area, 'PPTX: known cell found', !!tc, `${what(t)}: "${cell.text}" not on slide ${t.pi + 1}`);
+      if (!tc) continue;
+      const sz = Number(tc.xml.match(/<a:rPr[^>]*\bsz="(\d+)"/)?.[1] ?? NaN);
+      const want = t.m.fontSize * scale * 100;
+      const okSz = t.m.fontSize === 7.5 ? sz === today : near(sz, want, Math.max(30, want * 0.04)) || sz === Math.round(Math.max(6.5, t.m.fontSize * scale) * 100) || near(sz / today, t.m.fontSize / 7.5, 0.05 * (t.m.fontSize / 7.5));
+      note(area, 'PPTX: body a:rPr sz ≈ size × slide scale × 100', okSz, `${what(t)}: sz ${sz}, want ≈ ${t.m.fontSize === 7.5 ? today : Math.round(want)} (scale ${scale.toFixed(3)})`);
+      const face = tc.xml.match(/<a:latin typeface="([^"]+)"/)?.[1];
+      note(area, 'PPTX: body a:latin typeface', face === TABLE_FONTS[t.look.font].office, `${what(t)}: ${face}, want ${TABLE_FONTS[t.look.font].office}`);
+      const rPr = tc.xml.match(/<a:rPr[^>]*>([\s\S]*?)<\/a:rPr>/)?.[1] ?? '';
+      const color = rPr.match(/<a:srgbClr val="([0-9A-Fa-f]{6})"/)?.[1]?.toUpperCase();
+      note(area, 'PPTX: body text colour', color === hex6(cell.style?.color ?? t.look.text ?? '#1F2933'), `${what(t)}: ${color}, want ${hex6(cell.style?.color ?? t.look.text ?? '#1F2933')}`);
+      if (t.grid.headers) {
+        const tbl = around(xml, at, 'a:tbl');
+        const head = tbl ? firstFrom(xml, tbl.start, 'a:tc') : undefined;
+        if (!head) note(area, 'PPTX: header cell found', false, what(t));
+        else {
+          const tcPr = (head.match(/<a:tcPr[^>]*>([\s\S]*?)<\/a:tcPr>/)?.[1] ?? '').replace(/<a:ln([LRTB])\b[^>]*\/>|<a:ln([LRTB])\b[^>]*>[\s\S]*?<\/a:ln\2>/g, '');
+          const fill = tcPr.match(/<a:solidFill><a:srgbClr val="([0-9A-Fa-f]{6})"/)?.[1]?.toUpperCase();
+          note(area, 'PPTX: header a:tcPr fill', fill === (t.look.headFill ? hex6(t.look.headFill) : undefined), `${what(t)}: ${fill}, want ${t.look.headFill ?? 'none'}`);
+          const hrPr = head.match(/<a:rPr[^>]*>([\s\S]*?)<\/a:rPr>/)?.[1] ?? '';
+          const hc = hrPr.match(/<a:srgbClr val="([0-9A-Fa-f]{6})"/)?.[1]?.toUpperCase();
+          note(area, 'PPTX: header text colour', hc === hex6(t.look.headText), `${what(t)}: ${hc}, want ${t.look.headText}`);
+          const hface = head.match(/<a:latin typeface="([^"]+)"/)?.[1];
+          note(area, 'PPTX: header a:latin typeface', hface === TABLE_FONTS[t.look.font].office, `${what(t)}: ${hface}`);
+        }
+      }
+    }
+  }
+
+  // Word: the body splits into plan pages at its page breaks
+  if (files.docx) {
+    const zip = await JSZip.loadAsync(files.docx);
+    const doc = await zip.file('word/document.xml')!.async('string');
+    const chunks = doc.split(/<w:pageBreakBefore(?:\s+w:val="(?:true|1|on)")?\s*\/>/);
+    note(area, 'DOCX: pages (page breaks + 1) == plan pages', chunks.length === plan.pages.length, `${chunks.length} pages, ${plan.pages.length} planned`);
+    for (const t of tables) {
+      const xml = chunks[t.pi];
+      const cell = firstKnown(t.it);
+      if (!xml || !cell) continue;
+      const at = findText(xml, cell.text);
+      const tc = at >= 0 ? around(xml, at, 'w:tc') : undefined;
+      note(area, 'DOCX: known cell found', !!tc, `${what(t)}: "${cell.text}" not on page ${t.pi + 1}`);
+      if (!tc) continue;
+      const sz = Number(tc.xml.match(/<w:sz w:val="(\d+)"/)?.[1] ?? NaN);
+      note(area, 'DOCX: body w:sz == size × 2', sz === Math.round(t.m.fontSize * 2), `${what(t)}: w:sz ${sz}, want ${Math.round(t.m.fontSize * 2)}`);
+      const font = tc.xml.match(/<w:rFonts[^>]*w:ascii="([^"]+)"/)?.[1];
+      note(area, 'DOCX: body w:rFonts', font === TABLE_FONTS[t.look.font].office, `${what(t)}: ${font}, want ${TABLE_FONTS[t.look.font].office}`);
+      const color = tc.xml.match(/<w:color w:val="([0-9A-Fa-f]{6})"/)?.[1]?.toUpperCase();
+      const want = cell.style?.color ?? t.look.text;
+      note(area, 'DOCX: body text colour', want ? color === hex6(want) : !color || color === '1F2933', `${what(t)}: ${color ?? 'none'}, want ${want ?? 'default'}`);
+      if (t.grid.headers) {
+        const tbl = around(xml, at, 'w:tbl');
+        const head = tbl ? firstFrom(xml, tbl.start, 'w:tc') : undefined;
+        if (!head) note(area, 'DOCX: header cell found', false, what(t));
+        else {
+          const fill = head.match(/<w:shd [^>]*w:fill="([0-9A-Fa-f]{6})"/)?.[1]?.toUpperCase();
+          note(area, 'DOCX: header w:shd fill', fill === (t.look.headFill ? hex6(t.look.headFill) : undefined), `${what(t)}: ${fill ?? 'none'}, want ${t.look.headFill ?? 'none'}`);
+          const hc = head.match(/<w:color w:val="([0-9A-Fa-f]{6})"/)?.[1]?.toUpperCase();
+          note(area, 'DOCX: header text colour', hc === hex6(t.look.headText), `${what(t)}: ${hc}, want ${t.look.headText}`);
+          const hsz = Number(head.match(/<w:sz w:val="(\d+)"/)?.[1] ?? NaN);
+          note(area, 'DOCX: header w:sz == size × 2', hsz === Math.round(t.m.fontSize * 2), `${what(t)}: ${hsz}`);
+        }
+        // stripes off: no zebra fill in the table (pages holding nothing but this table)
+        if (!t.look.stripes && plan.pages[t.pi].items.length === 1) note(area, 'DOCX: no zebra fill with stripes off', !/w:fill="F5F7FA"/i.test(xml), `${what(t)}: F5F7FA found`);
+        if (t.look.stripes && plan.pages[t.pi].items.length === 1 && sliceOf(t.it).some((l) => l.kind === 'cells' && l.stripe)) note(area, 'DOCX: zebra fill with stripes on', /w:fill="F5F7FA"/i.test(xml), `${what(t)}: F5F7FA missing`);
+      }
+    }
+  }
+
+  // Excel: each tab is a report page (continuation pages aren't: Excel has every row at the block's place)
+  if (files.xlsx) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(files.xlsx.buffer.slice(files.xlsx.byteOffset, files.xlsx.byteOffset + files.xlsx.byteLength) as ArrayBuffer);
+    const own = plan.pages.map((p, i) => i).filter((i) => plan.pages[i].items.some((it) => !it.continued));
+    // ExcelJS reads a font size back as a whole number (7.5 → 7): a fractional size is looked up in styles.xml
+    const stylesXml = (await (await JSZip.loadAsync(files.xlsx)).file('xl/styles.xml')?.async('string')) ?? '';
+    const sizeIs = (size: number | undefined, want: number) => size === want || (!Number.isInteger(want) && size === Math.floor(want) && stylesXml.includes(`<sz val="${want}"/>`));
+    for (const t of tables) {
+      if (t.it.continued || t.grid.form) continue;
+      const ws = wb.getWorksheet(`Page ${own.indexOf(t.pi) + 1}`);
+      const first = t.grid.lines.map(knownCell).find((c) => c);
+      if (!ws || !first) continue;
+      let at: { row: number; col: number } | undefined;
+      let ids = 0;
+      ws.eachRow((row, r) =>
+        row.eachCell((c, k) => {
+          if (c.value === first.text && !at) at = { row: r, col: k };
+          if (typeof c.value === 'string' && /^T-\d{5}$/.test(c.value)) ids++;
+        }),
+      );
+      note(area, 'XLSX: known cell found', !!at, `${what(t)}: "${first.text}" not on ${ws.name}`);
+      if (!at) continue;
+      if (first.text === 'T-00001') note(area, "XLSX: all 520 'T-' rows present", ids === 520, `${what(t)}: ${ids} on ${ws.name}`);
+      const body = ws.getCell(at.row, at.col);
+      let hr = at.row - 1;
+      while (hr > 1 && !String(ws.getCell(hr, at.col).value ?? '').trim()) hr--;
+      const head = ws.getCell(hr, at.col);
+      const height = (r: number) => ws.getRow(r).height ?? 15;
+      if (!t.look.styled) {
+        // no font set: ExcelJS shows the workbook's default (Calibri 11) or nothing
+        const dflt = (f: Partial<ExcelJS.Font> | undefined) => (!f?.name || f.name === 'Calibri') && (!f?.size || f.size === 11);
+        note(area, 'XLSX: unstyled table keeps Excel default font (Calibri 11, no size set)', dflt(body.font) && dflt(head.font), `${what(t)}: body ${JSON.stringify(body.font)}, header ${JSON.stringify(head.font)}`);
+        continue;
+      }
+      const office = TABLE_FONTS[t.look.font].office;
+      note(area, 'XLSX: header font name / size', head.font?.name === office && sizeIs(head.font?.size, t.m.fontSize), `${what(t)}: ${JSON.stringify(head.font)}, want ${office} ${t.m.fontSize}`);
+      note(area, 'XLSX: header text colour', head.font?.color?.argb?.toUpperCase() === `FF${hex6(t.look.headText)}`, `${what(t)}: ${head.font?.color?.argb}, want FF${hex6(t.look.headText)}`);
+      if (t.look.headFill) {
+        const fill = head.fill?.type === 'pattern' ? head.fill.fgColor?.argb?.toUpperCase() : undefined;
+        note(area, 'XLSX: header fill', fill === `FF${hex6(t.look.headFill)}`, `${what(t)}: ${fill}, want FF${hex6(t.look.headFill)}`);
+      }
+      note(area, 'XLSX: header row height ≥ headerPt', height(hr) >= t.m.headerPt - 0.5, `${what(t)}: ${height(hr)}, want ≥ ${t.m.headerPt}`);
+      note(area, 'XLSX: body font name / size', body.font?.name === office && sizeIs(body.font?.size, t.m.fontSize), `${what(t)}: ${JSON.stringify(body.font)}, want ${office} ${t.m.fontSize}`);
+      if (t.look.text) note(area, 'XLSX: body text colour', body.font?.color?.argb?.toUpperCase() === `FF${hex6(t.look.text)}`, `${what(t)}: ${body.font?.color?.argb}, want FF${hex6(t.look.text)}`);
+      note(area, 'XLSX: body row height ≥ rowPt', height(at.row) >= t.m.rowPt - 0.5, `${what(t)}: ${height(at.row)}, want ≥ ${t.m.rowPt}`);
+    }
+  }
+}
+
+// across reports: a bigger size makes more pages, a smaller fewer; a style that changes neither the
+// size nor the font (colours only) or only the font splits exactly as the default
+{
+  const pagesOf = (name: string, pick: (s: TableStyle | undefined) => boolean) => {
+    const plan = outputs.get(name)?.plan;
+    return plan ? plan.pages.filter((p) => p.items.some((it) => it.kind === 'table' && !it.grid?.form && pick(it.grid?.style))).length : 0;
+  };
+  const base = pagesOf('long-table', () => true);
+  const big = pagesOf('styled-tables', (s) => s?.size === 12);
+  const small = pagesOf('styled-tables', (s) => s?.size === 6);
+  check(base > 1 && big > base, 'major', 'table style', 'a 12 pt table takes more pages than 7.5 pt', `12 pt: ${big}, 7.5 pt: ${base}`);
+  check(small > 0 && small < base, 'major', 'table style', 'a 6 pt table takes fewer pages than 7.5 pt', `6 pt: ${small}, 7.5 pt: ${base}`);
+  const minimal = pagesOf('styled-minimal-headfill', () => true);
+  check(minimal === base, 'major', 'table style', 'a header-fill-only style (Minimal) gives exactly the default pages', `${minimal} vs ${base}`);
+  // plan only: colours only, and the font only, split as the default, line for line
+  const slices = (style: TableStyle | undefined) => {
+    const layout: ReportLayout = { pages: [{ id: 'p1', blocks: [style ? styledBlock(LONG, 0, 12, 0, 24, style) : block(LONG, 'table', 0, 12, 0, 24)] }] };
+    const plan = planPlaced(layout, { pageSize: 'A4', orientation: 'portrait' }, sourcesFor(layout), contextFor({ name: 'slices', layout, page: { pageSize: 'A4', orientation: 'portrait' } }));
+    return plan.pages.map((p) => `${p.items[0]?.lineFrom}-${p.items[0]?.lineTo}`).join(' ');
+  };
+  const def = slices(undefined);
+  check(slices({ text: '#C0392B', headFill: '#2E7D32', headText: '#FFFFFF', stripes: false }) === def, 'major', 'table style', 'a colours-only style splits exactly as the default');
+  check(slices({ font: 'mono' }) === def && slices({ font: 'serif' }) === def, 'major', 'table style', 'a font-only style splits exactly as the default');
+  check(slices({ size: 7.5 }) === def, 'major', 'table style', 'size 7.5 set explicitly splits as the default');
+  check(JSON.stringify(tableMetrics(undefined)) === JSON.stringify(DEFAULT_METRICS), 'minor', 'table style', 'DEFAULT_METRICS is tableMetrics(undefined)');
+}
+
+// Column headers, in pdfmake itself: fitHeader keeps every header to two lines however its words
+// break (a third line makes the header row taller than the plan's and pushes the table past its
+// box). Each header in a one-column table of its own on its own page; its lines = its baselines.
+{
+  const [{ default: pdfMake }, { default: vfs }, { default: times }, { default: courier }] = await Promise.all([
+    import('pdfmake/build/pdfmake'),
+    import('pdfmake/build/vfs_fonts'),
+    import('pdfmake/build/standard-fonts/Times'),
+    import('pdfmake/build/standard-fonts/Courier'),
+  ]);
+  pdfMake.addVirtualFileSystem(vfs);
+  pdfMake.addFontContainer(times);
+  pdfMake.addFontContainer(courier);
+  const heads = ['Sub Category Profit', 'Sub Quantity Sub', 'Sub-Category Year/Month', 'Customer Segment Average Discount', 'MAXIMUM WWW ORDER TOTAL', 'A'.repeat(60), 'Profitability ratio (USD)', 'Revenue'];
+  const bad: string[] = [];
+  let n = 0;
+  for (const font of ['sans', 'serif', 'mono'] as const) {
+    for (const size of [6, 7.5, 12, 16]) {
+      const m = tableMetrics({ font, size });
+      const cases = heads.flatMap((h) => [20, 30, 40, 55, 70].map((w) => ({ h, w, text: fitHeader(h, w, m.fontSize, m.charEm) })));
+      const content = cases.map((c, i) => ({ table: { widths: [c.w], body: [[{ text: c.text, bold: true }]] }, layout: 'noBorders', font: TABLE_FONTS[font].pdf, fontSize: m.fontSize, ...(i ? { pageBreak: 'before' } : {}) }));
+      const pages = await readPdf(await pdfMake.createPdf({ pageSize: { width: 200, height: 200 }, pageMargins: 10, content }).getBuffer());
+      pages.forEach((p, i) => {
+        const lines = new Set(p.items.filter((t) => t.str.trim()).map((t) => Math.round(t.y))).size;
+        n++;
+        if (lines > 2) bad.push(`${TABLE_FONTS[font].pdf} ${size} pt, ${cases[i].w} pt: "${cases[i].h}" → "${cases[i].text}" draws ${lines} lines`);
+      });
+    }
+  }
+  check(bad.length === 0, 'major', 'table style', `PDF: a column header is two lines at most (${n} checked)`, bad.slice(0, 3).join('; '));
+}
+
+// fitText cuts by the characters' own widths too (not only the 0.52 em average), so the fixture's
+// 180 capital A's no longer run into the next cell: the check counts with the others.
+const KNOWN = new Set<string>();
+for (const t of tally.values()) {
+  check(t.bad.length === 0, KNOWN.has(t.title) ? 'minor' : 'major', t.area, `${t.title} (${t.n} checked)`, `${t.bad.length} wrong: ${t.bad.slice(0, 3).join('; ')}`);
+}
+const styleChecks = [...tally.values()].filter((t) => !KNOWN.has(t.title));
+// every table style check with how many cases it looked at (a check that saw nothing proves nothing)
+writeFileSync(join(OUT, 'table-style-checks.json'), JSON.stringify([...tally.values()], null, 2));
+const summary = (dflt: boolean) => {
+  const set = styleChecks.filter((t) => (t.area === 'table style (default)') === dflt);
+  return `${set.filter((t) => !t.bad.length).length}/${set.length}`;
+};
+console.log(`  table style checks passing: default ${summary(true)}, styled ${summary(false)}`);
 
 // ---------------------------------------------------------------- 4. a big table (QA_BIG=20000): time and size per format
 

@@ -90,6 +90,14 @@ body.panel .bd-add-page:hover:not(:disabled) { border-color: var(--pp-blue); bac
 .bd-block-body table.preview th, .bd-block-body table.preview td { padding: 0 calc(4px * var(--s)); height: calc(14px * var(--s)); line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* the column header may take two lines, as in the exports */
 .bd-block-body table.preview th { height: calc(23px * var(--s)); white-space: normal; vertical-align: bottom; overflow-wrap: anywhere; }
+/* a placed table at its own sizes (gridPreview sets them, in points: the exports' text size, row
+   and header heights), so the builder splits and shows it as every export does */
+.bd-block-body table.preview.pgrid { font-size: calc(var(--tfs, 7.5) * 1px * var(--s)); }
+.bd-block-body table.preview.pgrid th, .bd-block-body table.preview.pgrid td { height: calc(var(--trow, 14) * 1px * var(--s)); padding: 0 calc(var(--tpadx, 4) * 1px * var(--s)); }
+.bd-block-body table.preview.pgrid th { height: calc(var(--thead, 23) * 1px * var(--s)); }
+.bd-block-body table.preview.pgrid tr.title td { font-size: calc(var(--ttitle, 8.5) * 1px * var(--s)); }
+/* a header's text: two lines at most (the header row is two lines high) */
+.bd-block-body table.preview.pgrid th .th2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .bd-block-body .preview-chart { margin: 0; padding: 0; border: 0; height: 100%; display: flex; flex-direction: column; }
 .bd-block-body .preview-chart figcaption, .bd-block-body .preview-chart > .hint { display: none; }
 .bd-block-body .preview-chart > img { width: 100%; height: 100%; object-fit: contain; flex: 1; min-height: 0; }
@@ -432,12 +440,36 @@ body.panel .bd-sec-body .bd-btn.primary, body.panel .bd-filter-edit .bd-btn.prim
 /* a placed table's lines: group bands, totals, a Form's records, as the exports draw them */
 .bd-block-body table.preview.pgrid th { font-weight: 700; }
 .bd-block-body table.preview.pgrid tr.band td, .bd-block-body table.preview.pgrid tr.title td { font-weight: 700; }
+/* stripes only where the table's look asks for them (tr.stripe): not the preview's own zebra */
+.bd-block-body table.preview.pgrid tbody tr { background: none; }
 .bd-block-body table.preview.pgrid tr.stripe td { background: #f4f7fb; }
 .bd-block-body table.preview.pgrid tr.total td { font-weight: 700; border-top: 1px solid #D9E2EC; }
 .bd-block-body table.preview.pgrid td.label { color: #7B8794; font-weight: 600; }
 .bd-block-body table.preview.pgrid td.dbl { text-decoration: underline double; }
 .bd-block-body table.preview.pgrid.no-lines td { border-bottom: 0; }
 .bd-block-body table.preview.pgrid.light-lines td { border-bottom-color: #ECEFF3; }
+
+/* Table style: font, text size, colours, stripes */
+body.panel .bd-pills.bd-fonts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+body.panel .bd-pills.bd-fonts button { min-width: 0; padding: 0 4px; font-size: 12px; overflow: hidden; }
+/* the button is a flex box (its text can't take "…"): the label's own span does, in a narrow panel */
+body.panel .bd-pills.bd-fonts button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-size { display: flex; align-items: center; gap: 6px; }
+body.panel .bd-size select { flex: 1; min-width: 0; width: auto; }
+body.panel .bd-size .bd-mini { width: 30px; height: 30px; font-size: 15px; line-height: 1; }
+.bd-tcolors { display: flex; flex-direction: column; gap: 6px; }
+.bd-tcolor { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; }
+/* the label wraps between its words only; when the panel is too narrow for it and the colour box
+   side by side, the colour box goes under it (rather than the words breaking letter by letter) */
+.bd-tcolor > span:first-child { flex: 1 1 auto; font-size: 12.5px; font-weight: 600; color: var(--pp-ink); }
+.bd-tcolor .bd-color { gap: 6px; margin-left: auto; }
+.bd-tcolor .bd-color > small, body.panel .bd-tcolor .bd-color > .bd-link { min-width: 76px; font-size: 12px; }
+.bd-tcolor .bd-color > small { max-width: 76px; line-height: 1.2; color: var(--pp-muted); }
+.bd-tcolor .bd-color > [hidden] { display: none; }
+body.panel .bd-tcolor input[type='color'] { width: 38px; height: 28px; padding: 2px; border: 1px solid #cdd7e4; border-radius: 6px; background: #fff; cursor: pointer; }
+.bd-style-acts { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+body.panel .bd-style-acts .bd-btn { max-width: 100%; min-height: 32px; font-size: 12.5px; white-space: normal; text-align: left; line-height: 1.25; padding: 4px 12px; }
+body.panel .bd-style-acts .bd-link { font-size: 12px; }
 
 /* the chart: Suggest from the sheet; each number's kind, axis and colour */
 .bd-suggest { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }

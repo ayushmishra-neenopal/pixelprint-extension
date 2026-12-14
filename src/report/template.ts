@@ -5,6 +5,7 @@ import type { SheetData } from '../tableau/sheets';
 import { cleanColumnName } from './columns';
 import { resolveScale, type ColorScale, type CondRule } from './conditional';
 import type { ReportThemeId } from './theme';
+import type { TableStyle } from './tableStyle';
 import { presetText, type FormatPreset } from './formats';
 
 // The report template (≈ a small .rdl): what goes into the report and how it is labelled.
@@ -42,6 +43,7 @@ export interface SheetSetting {
   formPerLine?: 1 | 2 | 3; // 5f: label/value pairs per line (default 2)
   formPageBreak?: boolean; // 5f: one record per page / slide
   chart?: ChartSetting; // 5c: one chart drawn from the sheet's data (absent = no chart)
+  style?: TableStyle; // a table's font, text size and colours (builder: Table style); absent = the report's look
 }
 
 // ---------- 5c charts ----------
@@ -310,7 +312,7 @@ function relLuminance(hex: string): number {
  * Excel uses the matching number format. Columns the template doesn't know stay, at the end.
  */
 export function applyColumns(data: SheetData, setting: SheetSetting | undefined): SheetData {
-  if (!setting?.columns?.length) return data;
+  if (!setting?.columns?.length) return setting?.style ? { ...data, layout: { pageBreakPerGroup: false, grandTotal: true, ...data.layout, style: setting.style } } : data;
   const byName = new Map(setting.columns.map((c, i) => [c.name, { c, i }]));
   // Only the first grouping column counts; it is kept even when hidden (it becomes the band).
   const groupName = setting.columns.find((c) => c.group && data.columns.some((d) => d.name === c.name))?.name;
@@ -328,6 +330,7 @@ export function applyColumns(data: SheetData, setting: SheetSetting | undefined)
       pageBreakPerGroup: !!groupName && !!setting.pageBreakPerGroup,
       grandTotal: setting.grandTotal ?? true,
       ...(form ? { form: { perLine: setting.formPerLine ?? 2, pageBreak: !!setting.formPageBreak } } : {}),
+      ...(setting.style ? { style: setting.style } : {}),
     },
     columns: order.map(({ col, s, index }) => ({
       ...col,
