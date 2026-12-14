@@ -51,6 +51,7 @@ import { suggestFromSpec } from './charts/suggest';
 import { describeTableauVisual } from './charts/tableauVisual';
 import { FORMATS, setupExportMenu, setupSizeModes, type ReportFormat } from './ui/panelChrome';
 import { setupGuide } from './ui/guide';
+import { canSchedule, SCHEDULE_ONLY_PUBLISHED, setTableauContext, tableauContext } from './app/where';
 import { addRecentFile, openWindowScreen, reopenEntry, showEntry, signOutInZone, type FrameControl, type WindowScreen } from './app/entry';
 
 const PREVIEW_ROWS = 200; // enough to see 5b colours on chart sheets whose first rows are another mark layer; the box scrolls
@@ -165,7 +166,7 @@ async function openWindow(screen: WindowScreen = 'home'): Promise<void> {
     const size = windowSize();
     url.searchParams.set('asked', `${size.width}x${size.height}`);
     // the zone's id goes along: the window leaves PixelPrint out of the dashboard picture
-    const reply = await tableau.extensions.ui.displayDialogAsync(url.href, JSON.stringify({ email, screen, zoneId: tableau.extensions.dashboardObjectId }), { ...size, dialogStyle: tableau.DialogStyle.Window });
+    const reply = await tableau.extensions.ui.displayDialogAsync(url.href, JSON.stringify({ email, screen, zoneId: tableau.extensions.dashboardObjectId, context: tableauContext() }), { ...size, dialogStyle: tableau.DialogStyle.Window });
     const result = JSON.parse(reply || '{}') as { action?: string };
     if (result.action === 'signout') signOutInZone();
   } catch (err) {
@@ -282,6 +283,10 @@ async function start(): Promise<void> {
     return;
   }
 
+  // Desktop or a published dashboard (Cloud / Server): scheduling is offered on published ones only
+  setTableauContext(tableau.extensions.environment?.context);
+  log(`PixelPrint runs in: ${tableauContext() ?? 'unknown'} (scheduling ${canSchedule() ? 'available' : 'not available'})`);
+
   dashboard = tableau.extensions.dashboardContent?.dashboard;
   if (!dashboard) {
     setStatus('No dashboard found', 'error');
@@ -295,8 +300,10 @@ async function start(): Promise<void> {
     let email = '';
     let screen: WindowScreen = 'home';
     try {
-      const sent = JSON.parse(windowPayload || '{}') as { email?: string; screen?: WindowScreen; zoneId?: number };
+      const sent = JSON.parse(windowPayload || '{}') as { email?: string; screen?: WindowScreen; zoneId?: number; context?: string };
       if (typeof sent.zoneId === 'number') pixelprintZoneIds.push(sent.zoneId);
+      // the window's own environment should say the same; the zone's word if it doesn't say
+      if (!tableauContext() && sent.context) setTableauContext(sent.context);
       email = sent.email ?? '';
       screen = sent.screen ?? 'home';
     } catch {
@@ -1044,6 +1051,8 @@ function showBuilder(layout: ReportLayout): void {
         await leaveReport(() => openWindowScreen('saved', currentReport?.id));
       })(),
     schedule: () => void leaveReport(() => openWindowScreen('schedule', currentReport?.id)),
+    canSchedule: canSchedule(),
+    scheduleOff: SCHEDULE_ONLY_PUBLISHED,
   }, layout);
 }
 

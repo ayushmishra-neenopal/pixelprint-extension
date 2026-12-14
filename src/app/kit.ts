@@ -12,7 +12,7 @@ export type IconName =
   | 'dashboard'
   | 'x'
   | 'warn'
-  | 'clock' | 'resize' | 'minimize' | 'restore' | 'download' | 'bars' | 'mail' | 'arrow' | 'back' | 'info' | 'check' | 'file' | 'calendar' | 'layers' | 'logout' | 'edit' | 'copy' | 'table' | 'image' | 'panel' | 'home';
+  | 'clock' | 'resize' | 'minimize' | 'restore' | 'download' | 'bars' | 'mail' | 'arrow' | 'back' | 'info' | 'check' | 'file' | 'calendar' | 'layers' | 'logout' | 'edit' | 'copy' | 'table' | 'image' | 'panel' | 'home' | 'lock';
 const ICONS: Record<IconName, string> = {
   trash: '<path d="M4.5 6.5h15"/><path d="M9.5 6.5V4h5v2.5"/><path d="M6.5 6.5 7.5 20h9l1-13.5"/><path d="M10 10.5v6M14 10.5v6"/>',
   folder: '<path d="M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18z"/>',
@@ -34,6 +34,7 @@ const ICONS: Record<IconName, string> = {
   arrow: '<path d="M4 12h15"/><path d="m13 6 6 6-6 6"/>',
   back: '<path d="M20 12H5"/><path d="m11 6-6 6 6 6"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.2"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M12 11v6M9 14h6"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h.01M12 13h.01M16 13h.01M8 16.5h.01M12 16.5h.01"/>',

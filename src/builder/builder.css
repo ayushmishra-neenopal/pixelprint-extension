@@ -667,3 +667,6 @@ body.panel .bd-showbar button[aria-checked='true'] { background: var(--m-accent)
 .bd-card.lifting { opacity: 0.5; }
 .dragging, .dragging * { cursor: grabbing !important; }
 .bd-card, .bd-insert-btn { touch-action: none; }
+/* "Schedule this report" greyed out on Tableau Desktop (its tooltip says why) */
+body.panel .bd-foot .bd-btn[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+body.panel .bd-foot .bd-btn[aria-disabled='true']:hover { background: #fff; border-color: var(--pp-line, #d5dee9); }

@@ -3,6 +3,7 @@
 
 import './screens.css';
 import { esc, svg, type IconName } from './kit';
+import { canSchedule, SCHEDULE_ONLY_PUBLISHED, tableauContext } from './where';
 import {
   copyName,
   deleteReport,
@@ -175,6 +176,7 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
         <div><h1>Saved reports</h1><p data-folder>Reports you create are saved here, with every file exported from them.</p></div>
         <button type="button" class="pe-btn primary" data-new>${svg('plus')} Create report</button>
       </div>
+      ${canSchedule() ? '' : `<div class="pe-banner">${svg('info')}<span>${esc(SCHEDULE_ONLY_PUBLISHED)}</span></div>`}
       <div class="pe-search" hidden><div class="pe-field">${svg('layers')}<input class="pe-input" type="search" placeholder="Search saved reports" aria-label="Search saved reports" /></div></div>
       <div class="pe-saved-list" aria-live="polite"><p class="pe-muted">Loading saved reports…</p></div>
     </main>`;
@@ -220,7 +222,7 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
           </div>
           <div class="pe-saved-actions">
             <button type="button" class="pe-btn primary small" data-open>Open</button>
-            <button type="button" class="pe-btn small" data-schedule>${svg('calendar')} Schedule</button>
+            <button type="button" class="pe-btn small" data-schedule${canSchedule() ? '' : ` aria-disabled="true" title="${esc(SCHEDULE_ONLY_PUBLISHED)}"`}>${svg(canSchedule() ? 'calendar' : 'lock')} Schedule</button>
             <button type="button" class="pe-btn small" data-duplicate title="Make a copy of this report under another name">${svg('copy')} Duplicate</button>
             <button type="button" class="pe-icon-btn dark neutral" data-rename title="Rename" aria-label="Rename ${esc(r.name)}">${svg('edit')}</button>
             <span class="pe-delete"><button type="button" class="pe-icon-btn dark" data-delete title="Delete" aria-label="Delete ${esc(r.name)}">${svg('trash')}</button></span>
@@ -243,7 +245,7 @@ export function renderSaved(ctx: ScreenContext, o: SavedOptions): void {
     for (const el of list.querySelectorAll<HTMLElement>('.pe-saved')) {
       const r = reports.find((x) => x.id === el.dataset.id)!;
       el.querySelector('[data-open]')!.addEventListener('click', () => void o.onOpen(r));
-      el.querySelector('[data-schedule]')!.addEventListener('click', () => o.onSchedule(r));
+      el.querySelector('[data-schedule]')!.addEventListener('click', () => canSchedule() && o.onSchedule(r));
       el.querySelector('[data-duplicate]')!.addEventListener('click', () => {
         const others = reports.map((x) => x.name);
         void askName(host, {
@@ -369,6 +371,20 @@ function sentence(s: Schedule): string {
   const what = s.formats.map((f) => FORMAT_LOOK[f].label);
   const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}` : (what[0] ?? 'no format');
   return `${when} at ${clock(s.time)} (${s.timeZone}), as ${list}`;
+}
+
+/** Schedules on Tableau Desktop: not available (the backend schedules published dashboards only). */
+export function renderScheduleUnavailable(ctx: ScreenContext): void {
+  const where = tableauContext();
+  const desktop = where === 'desktop' || where === 'public-desktop';
+  const heading = desktop ? 'Not available in Tableau Desktop' : where === 'public-web' ? 'Not available on Tableau Public' : 'Not available here';
+  const how = desktop ? ' Publish the workbook, then open the dashboard there to schedule its reports.' : '';
+  ctx.host.innerHTML = `${ctx.bar('Schedules')}<main class="pe-page">
+    <div class="pe-page-head"><div><h1>Schedules</h1><p>Send a saved report automatically, on a regular basis.</p></div></div>
+    <div class="pe-empty">${svg('lock')}<div><b>${heading}</b><p>${esc(SCHEDULE_ONLY_PUBLISHED)}${how}</p></div><button type="button" class="pe-btn small" data-home>${svg('home')} Back to Home</button></div>
+  </main>`;
+  ctx.wireBar();
+  ctx.host.querySelector('[data-home]')!.addEventListener('click', () => ctx.goHome());
 }
 
 export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {

@@ -78,6 +78,10 @@ export interface BuilderHost {
   done(): void;
   /** "Schedule this report": save now, then the Schedule form for it */
   schedule(): void;
+  /** false on Tableau Desktop: scheduling works for published dashboards only, so the button is greyed out (absent: true) */
+  canSchedule?: boolean;
+  /** why it's greyed out */
+  scheduleOff?: string;
 }
 
 /** The filters and parameters the reports list, as the workbook keeps them. */
@@ -105,6 +109,7 @@ const ICON = {
   alignCenter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 10.5h10M4 15h16M7 19.5h10"/></svg>',
   alignRight: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M10 10.5h10M4 15h16M10 19.5h10"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>',
   edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>',
@@ -396,7 +401,13 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       run: (name) => host.saveAs!(name),
     }).then((name) => name && renamed(`Saved as “${name}”: you're working on it now. “${from}” is unchanged.`));
   });
-  root.querySelector('[data-act="schedule"]')!.addEventListener('click', () => host.schedule());
+  const scheduleBtn = root.querySelector<HTMLButtonElement>('[data-act="schedule"]')!;
+  if (host.canSchedule === false) {
+    scheduleBtn.setAttribute('aria-disabled', 'true');
+    scheduleBtn.title = host.scheduleOff ?? 'Scheduling is not available here.';
+    scheduleBtn.innerHTML = `${ICON.lock} Schedule this report`;
+  }
+  scheduleBtn.addEventListener('click', () => host.canSchedule !== false && host.schedule());
   const ZOOM_KEY = 'pixelprint.builder.zoom';
   try {
     zoomSel.value = localStorage.getItem(ZOOM_KEY) ?? 'page';
@@ -2056,8 +2067,8 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       msgEl.hidden = false;
       msgEl.title = text;
       msgEl.removeAttribute('aria-label');
-      msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span><button type="button" class="bd-link" data-act="msg-schedule">Schedule it</button><button type="button" class="bd-link" data-act="msg-saved">See in Saved reports</button>`;
-      msgEl.querySelector('[data-act="msg-schedule"]')!.addEventListener('click', () => host.schedule());
+      msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span>${host.canSchedule === false ? '' : '<button type="button" class="bd-link" data-act="msg-schedule">Schedule it</button>'}<button type="button" class="bd-link" data-act="msg-saved">See in Saved reports</button>`;
+      msgEl.querySelector('[data-act="msg-schedule"]')?.addEventListener('click', () => host.schedule());
       msgEl.querySelector('[data-act="msg-saved"]')!.addEventListener('click', () => host.done());
       void tick;
     },

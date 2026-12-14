@@ -6,7 +6,8 @@
 import './entry.css';
 
 import { esc, logo, svg, type IconName } from './kit';
-import { renderSaved, renderSchedules, type ScreenContext } from './screens';
+import { renderSaved, renderScheduleUnavailable, renderSchedules, type ScreenContext } from './screens';
+import { canSchedule, SCHEDULE_ONLY_PUBLISHED, SCHEDULE_ONLY_PUBLISHED_SHORT } from './where';
 import { fetchFile, listReports, ORIENTATIONS, StoreOffline, PAGE_SIZES, sameName, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
 
 const KEY = 'pixelprint.signedIn'; // this browser session only (UI convenience)
@@ -148,6 +149,8 @@ function showSaved(highlight?: string): void {
 }
 
 function showSchedules(report?: SavedReport): void {
+  // Tableau Desktop: scheduling runs on PixelPrint's backend for published dashboards only
+  if (!canSchedule()) return renderScheduleUnavailable(screenContext());
   renderSchedules(screenContext(), {
     report,
     onCreate: () => {
@@ -337,16 +340,17 @@ export function signOutInZone(): void {
  */
 function renderToolbar(email: string): void {
   const name = email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  const action = (screen: WindowScreen, icon: IconName, label: string, text: string, lead = false) =>
-    `<button type="button" class="pe-act${lead ? ' lead' : ''}" data-open="${screen}" title="${label}">
-      <span class="ai">${svg(icon)}</span><span class="at"><b>${label}</b><small>${text}</small></span></button>`;
+  // `off`: shown greyed out, with why under the name (and as its tooltip, for when that line is hidden)
+  const action = (screen: WindowScreen, icon: IconName, label: string, text: string, lead = false, off?: string) =>
+    `<button type="button" class="pe-act${lead ? ' lead' : ''}${off ? ' off' : ''}" data-open="${screen}" title="${off ? `${label}: ${off}` : label}"${off ? ' aria-disabled="true"' : ''}>
+      <span class="ai">${svg(off ? 'lock' : icon)}</span><span class="at"><b>${label}</b><small>${off ? SCHEDULE_ONLY_PUBLISHED_SHORT : text}</small></span></button>`;
   const minimized = isMinimized();
   root!.innerHTML = `
     <div class="pe-tools${minimized ? ' mini' : ''}" role="toolbar" aria-label="PixelPrint">
       <span class="pe-tools-logo">${logo()}</span>
       <div class="pe-acts">
         ${action('create', 'file', 'Create report', 'Pick visuals, lay out and export', true)}
-        ${action('schedule', 'calendar', 'Schedule report', 'Send reports automatically')}
+        ${action('schedule', 'calendar', 'Schedule report', 'Send reports automatically', false, canSchedule() ? undefined : SCHEDULE_ONLY_PUBLISHED)}
         ${action('saved', 'layers', 'Saved reports', 'Open and reuse a report')}
       </div>
       <span class="pe-tools-user" title="${esc(email)}">
@@ -368,7 +372,7 @@ function renderToolbar(email: string): void {
         <div class="pe-recent-list"></div>
       </section>
     </div>`;
-  root!.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((b) => b.addEventListener('click', () => options.onOpenWindow?.(b.dataset.open as WindowScreen)));
+  root!.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((b) => b.addEventListener('click', () => b.getAttribute('aria-disabled') !== 'true' && options.onOpenWindow?.(b.dataset.open as WindowScreen)));
   root!.querySelector('#pe-signout')!.addEventListener('click', () => signOutInZone());
   renderRecent();
 
@@ -754,7 +758,7 @@ function renderHome(email: string): void {
       </div>
       <div class="pe-cards">
         ${tile('create', 'file', 'Create report', 'Pick visuals from this dashboard, lay out the report and export it.', true)}
-        ${tile('schedule', 'calendar', 'Schedule report', 'Send a report automatically to your team, daily, weekly or monthly.')}
+        ${tile('schedule', 'calendar', 'Schedule report', 'Send a report automatically to your team, daily, weekly or monthly.', false, canSchedule() ? undefined : SCHEDULE_ONLY_PUBLISHED)}
         ${tile('saved', 'layers', 'Saved reports', 'Open, edit and export the reports you saved before.')}
       </div>
       <div class="pe-home-foot">${svg('panel')}<span>Need the current export tools?</span><button type="button" class="pe-link" id="pe-open-panel">Open the export panel</button></div>
@@ -763,16 +767,17 @@ function renderHome(email: string): void {
   root!.querySelector('#pe-open-panel')!.addEventListener('click', () => void openPanelNow());
   // Create report: name and page, then pick the visuals, then the report panel
   root!.querySelector('[data-action="create"]')!.addEventListener('click', () => askReportName());
-  root!.querySelector('[data-action="schedule"]')!.addEventListener('click', () => showSchedules());
+  root!.querySelector('[data-action="schedule"]')!.addEventListener('click', () => canSchedule() && showSchedules());
   root!.querySelector('[data-action="saved"]')!.addEventListener('click', () => showSaved());
 }
 
-function tile(action: string, icon: IconName, title: string, text: string, featured = false): string {
-  return `<article class="pe-tile${featured ? ' featured' : ''}">
+/** A Home tile. `off`: its button greyed out, with why written under it. */
+function tile(action: string, icon: IconName, title: string, text: string, featured = false, off?: string): string {
+  return `<article class="pe-tile${featured ? ' featured' : ''}${off ? ' off' : ''}">
     <span class="ti">${svg(icon)}</span>
     <div><h3>${title}</h3><p>${text}</p></div>
-    <button type="button" class="pe-btn ${featured ? 'primary' : ''} block" data-action="${action}">${title} ${svg('arrow')}</button>
-    <span class="soon" aria-live="polite"></span>
+    <button type="button" class="pe-btn ${featured ? 'primary' : ''} block" data-action="${action}"${off ? ` aria-disabled="true" title="${esc(off)}" aria-describedby="pe-off-${action}"` : ''}>${off ? svg('lock') : ''}${title} ${off ? '' : svg('arrow')}</button>
+    ${off ? `<div class="pe-tile-off" id="pe-off-${action}">${svg('info')}<span>${esc(off)}</span></div>` : '<span class="soon" aria-live="polite"></span>'}
   </article>`;
 }
 

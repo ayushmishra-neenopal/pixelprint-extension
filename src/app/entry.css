@@ -353,3 +353,22 @@ body .pp-entry button.pe-file:hover:not(:disabled) { background: #f3f7fd; border
 .pp-entry .pe-field input.pe-input { height: 46px; min-height: 0; padding: 0 14px 0 42px; border: 1px solid #cdd7e4; border-radius: 9px; font-size: 15px; }
 .pp-entry .pe-field input.pe-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.16); }
 .pp-entry .pe-field input.pe-input.bad { border-color: var(--err); box-shadow: 0 0 0 3px rgba(192, 54, 44, 0.12); }
+
+/* ---------- greyed out: scheduling on Tableau Desktop (works for published dashboards only) ---------- */
+.pe-act[aria-disabled='true'] { opacity: 0.6; cursor: not-allowed; box-shadow: none; }
+.pe-act[aria-disabled='true']:hover { transform: none; box-shadow: none; }
+body .pp-entry .pe-act[aria-disabled='true']:hover { background: #fff; border-color: var(--line); }
+body .pp-entry .pe-tools.mini .pe-act[aria-disabled='true']:hover { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.18); }
+.pe-act[aria-disabled='true'] .ai { background: #eef1f5; color: var(--muted); }
+.pe-btn[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
+body .pp-entry .pe-btn[aria-disabled='true']:hover { background: #fff; border-color: var(--line); }
+.pe-btn[aria-disabled='true'] svg { width: 15px; height: 15px; }
+.pe-tile.off:hover { transform: none; border-color: var(--line); box-shadow: 0 1px 2px rgba(16, 35, 64, 0.05), 0 8px 22px rgba(16, 35, 64, 0.06); }
+.pe-tile.off .ti { background: #eef1f5; color: var(--muted); }
+.pe-tile-off { display: flex; flex: none; align-items: flex-start; gap: 6px; margin: 2px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.pe-tile-off svg { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--blue-2); }
+/* the thin navy strip (a container query, not .mini): the greyed button keeps the strip's look */
+@container entry (max-height: 150px) {
+  body .pp-entry .pe-tools .pe-act[aria-disabled='true']:hover { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.18); }
+  .pe-tools .pe-act[aria-disabled='true'] .ai { background: none; color: inherit; }
+}
