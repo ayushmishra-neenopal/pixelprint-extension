@@ -25,7 +25,7 @@ import { shrinkLogo } from '../report/logo';
 
 /** What a block shows, read by the panel (cached there per filter state); `filtered`: the report filters it keeps rows by. */
 export type BlockContent = (
-  | { kind: 'table'; data: SheetData; /** a plain table in Tableau: it has no other "Tableau visual" */ tableOnly?: boolean }
+  | { kind: 'table'; data: SheetData }
   | { kind: 'chart'; chart: SheetChart }
   | { kind: 'image'; url: string }
   | { kind: 'error'; text: string; detail?: string }
@@ -344,8 +344,6 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   const pagesEl = root.querySelector<HTMLElement>('.bd-pages')!;
   /** "Borders around visuals": points between a visual's border and its content (0 without borders). */
   const framePad = () => (effective().blockBorders ? FRAME_PAD : 0);
-  /** sheets that are plain tables in Tableau (their "Tableau visual" is the table): shown as Table */
-  const tableOnly = new Set<string>();
   const inspector = root.querySelector<HTMLElement>('.bd-inspector')!;
   const zoomSel = root.querySelector<HTMLSelectElement>('[data-zoom]')!;
   const saveEl = root.querySelector<HTMLElement>('.bd-save')!;
@@ -1057,8 +1055,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     bar.className = 'bd-showbar';
     bar.setAttribute('role', 'radiogroup');
     bar.setAttribute('aria-label', 'Show as');
-    // a sheet that is a plain table in Tableau has no other Tableau visual: no such button
-    bar.innerHTML = (b.source.kind === 'sheet' && tableOnly.has(b.source.sheet) ? (['table', 'chart'] as ShowAs[]) : (['table', 'chart', 'tableau'] as ShowAs[]))
+    bar.innerHTML = (['table', 'chart', 'tableau'] as ShowAs[])
       .map((v) => `<button type="button" role="radio" data-show="${v}" aria-checked="${b.show === v}" title="Show as ${SHOW_LABEL[v]}">${ICON[v]}<span>${SHOW_LABEL[v]}</span></button>`)
       .join('');
     bar.style.left = `calc(var(--cw) * ${b.col})`;
@@ -1284,18 +1281,6 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const key = `${keyOf(b)}|${b.source.kind === 'dashboard' ? 'picture' : `${b.show}|${JSON.stringify([b.setting ?? null, filtersOf(b)])}`}`;
     if (!contents.has(key)) contents.set(key, host.content(b).catch((err: unknown) => ({ kind: 'error' as const, text: err instanceof Error ? err.message : String(err) })));
     const content = await contents.get(key)!;
-    // a plain table in Tableau set to "Tableau visual": it is the table, so it says Table (and is saved so)
-    if (content.kind === 'table' && content.tableOnly && b.source.kind === 'sheet') {
-      tableOnly.add(b.source.sheet);
-      if (b.show === 'tableau') {
-        b.show = 'table';
-        fresh.add(b.id);
-        changed();
-        redrawBlock(b);
-        if (selected === b.id) placeShowBar();
-        return;
-      }
-    }
     const body = el.querySelector<HTMLElement>('.bd-block-body');
     if (!body || !el.isConnected) return;
     // "Borders around visuals": the content sits inside the border, as in the exports

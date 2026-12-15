@@ -33,7 +33,7 @@ import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
 import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
-import { isPlainTable } from './charts/crossTable';
+import { isPlainTable } from './charts/plainTable';
 import { captureSheet, forgetImages, helperRunning, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage, pixelprintZones } from './tableau/cleanDashboard';
 import { duplicateReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
@@ -1429,7 +1429,7 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
   // the columns (and colour scales) over every row read, then the first rows shown
   // every row read (groups and totals add up as in the exports); the builder shows what fits
   // a plain table in Tableau shown as its "Tableau visual" is that table (settingFor gives it no chart)
-  if (block.show === 'table' || !setting.chart) return { kind: 'table', data: applyColumns(raw, setting), filtered, ...(block.show === 'tableau' ? { tableOnly: true } : {}) };
+  if (block.show === 'table' || !setting.chart) return { kind: 'table', data: applyColumns(raw, setting), filtered };
   let chart = await sheetChart(sheet, raw, setting);
   if (!isDrawn(chart)) {
     // the rows kept from the panel's last read may be from before the sheet was ready (still
