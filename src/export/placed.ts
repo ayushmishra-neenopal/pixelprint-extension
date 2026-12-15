@@ -81,6 +81,26 @@ export function fitText(text: string, width: number, fontSize: number, charEm = 
 }
 
 /**
+ * A block's heading cut to `width` points at `fontSize` (bold, one line), by the characters' own widths only:
+ * the average-width cap of fitText would shorten headings that fit. On a continuation, " (continued)" is kept
+ * and the title is cut before it; only when not even a letter of the title would fit beside it is it left out.
+ */
+export function fitHeading(title: string, continued: boolean, width: number, fontSize: number): string {
+  // the bold table runs about 5% wide of the real glyphs ("KPI Gross Revenue" measures 76.7 pt at 9 pt, the table 81):
+  // that slack keeps headings that fit whole, and stays inside the gap between blocks
+  const room = (width * 1.05) / fontSize;
+  const ems = (t: string) => sum(emsOf(t, 0.52, true));
+  const full = continued ? `${title} (continued)` : title;
+  if (ems(full) <= room) return full;
+  if (continued) {
+    const tail = ' (continued)';
+    const left = room - ems(tail);
+    if (left >= ELLIPSIS_EM + ems(title.slice(0, 3))) return `${cutTo(title, left, 0.52, true).trimEnd()}…${tail}`;
+  }
+  return `${cutTo(title, room, 0.52, true).trimEnd()}…`;
+}
+
+/**
  * Where a line may break, as pdfmake's Unicode line breaking finds it for the characters column
  * headers have: after a space, after - / ? ! | } – unless a digit or a space follows ("Sub-" |
  * "Category", but "10-20" stays whole), and on both sides of —. Each piece keeps its spaces.

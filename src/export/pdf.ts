@@ -11,7 +11,7 @@ import { themeOf, type ReportTheme } from '../report/theme';
 import type { SheetChart } from '../charts/model';
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import type { Cell, SheetData } from '../tableau/sheets';
-import { fitHeader, fitText, placedContents, type PlacedItem, type PlacedPlan } from './placed';
+import { fitHeader, fitHeading, fitText, placedContents, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths, type GridLine, type TableGrid } from './placedTable';
 import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableFont, tableLook, type TableFont } from '../report/tableStyle';
 
@@ -180,9 +180,12 @@ function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string): unknown
   const w = item.box.width;
   const h = item.box.height - 15; // under the heading (HEAD_PT)
   const rows = item.kind === 'table' ? (item.rowsText ?? '') : '';
+  // pdfmake doesn't clip a no-wrap line: cut the heading to its block (less the row count) so narrow blocks side by
+  // side, such as a row of KPI tiles from a dashboard layout, don't print their headings into each other.
+  const rowsRoom = rows ? rows.length * 7 * 0.55 + 6 : 0;
   const head = {
     columns: [
-      { text: item.continued ? `${item.title} (continued)` : item.title, fontSize: 9, bold: true, color: ink, noWrap: true, width: '*' },
+      { text: fitHeading(item.title, !!item.continued, Math.max(1, w - rowsRoom), 9), fontSize: 9, bold: true, color: ink, noWrap: true, width: '*' },
       ...(rows ? [{ text: rows, fontSize: 7, color: MUTED, alignment: 'right', width: 'auto', margin: [6, 1.5, 0, 0] }] : []),
     ],
     margin: [0, 0, 0, 3.5],

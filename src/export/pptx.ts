@@ -7,7 +7,7 @@ import { brandTextColor, contrastText } from '../report/template';
 import { themeOf } from '../report/theme';
 import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableLook } from '../report/tableStyle';
 import type { SheetData } from '../tableau/sheets';
-import { fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
+import { fitHeader, fitHeading, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
@@ -312,8 +312,12 @@ function placedText(slide: PptxGenJS.Slide, t: NonNullable<PlacedItem['text']>, 
 }
 
 function placedHeading(slide: PptxGenJS.Slide, item: PlacedItem, box: { x: number; y: number; w: number }, h: number, scale: number, ink: string): void {
-  const title = item.continued ? `${item.title} (continued)` : item.title;
-  slide.addText(title, { x: box.x, y: box.y, w: box.w, h, fontSize: Math.max(8, 9.5 * scale), bold: true, color: ink, fontFace: FONT, margin: 0, valign: 'top', fit: 'shrink' });
+  // cut to the block (less the row count) on one line: PowerPoint doesn't apply 'shrink' until the text is edited,
+  // so a long heading on a narrow block (a KPI tile from a dashboard layout) would wrap over the visual below
+  const size = Math.max(8, 9.5 * scale);
+  const rowsRoom = item.kind === 'table' && item.rowsText ? item.rowsText.length * Math.max(7, 7.5 * scale) * 0.55 + 6 : 0;
+  const title = fitHeading(item.title, !!item.continued, Math.max(1, box.w * 72 - rowsRoom), size);
+  slide.addText(title, { x: box.x, y: box.y, w: box.w, h, fontSize: size, bold: true, color: ink, fontFace: FONT, margin: 0, valign: 'top', wrap: false });
   if (item.kind === 'table' && item.rowsText) {
     slide.addText(item.rowsText, {
       x: box.x,

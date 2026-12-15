@@ -34,7 +34,7 @@ import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from '.
 import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
 import { captureSheet, forgetImages, imageSvg, workbookName } from './tableau/viewImage';
-import { cleanDashboardImage } from './tableau/cleanDashboard';
+import { cleanDashboardImage, pixelprintZones } from './tableau/cleanDashboard';
 import { duplicateReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
@@ -108,12 +108,47 @@ let saveTimer = 0;
 /** PixelPrint's own zones (left out of the dashboard picture): this page's, or the one that opened this window. */
 const pixelprintZoneIds: number[] = [];
 
+/** PixelPrint's zone ids: the one that opened this window, and this page's own. */
+function ownZoneIds(): number[] {
+  const own = (tableau.extensions as { dashboardObjectId?: number }).dashboardObjectId;
+  return typeof own === 'number' ? [...pixelprintZoneIds, own] : pixelprintZoneIds;
+}
+
 /** Tableau's picture of the dashboard without PixelPrint in it (`forExport`: a floating PixelPrint is hidden for it). */
 function dashboardShot(forExport = false) {
   if (!dashboard) return Promise.resolve(undefined);
-  const own = (tableau.extensions as { dashboardObjectId?: number }).dashboardObjectId;
-  const ids = typeof own === 'number' ? [...pixelprintZoneIds, own] : pixelprintZoneIds;
-  return cleanDashboardImage(dashboard, ids, forExport);
+  return cleanDashboardImage(dashboard, ownZoneIds(), forExport);
+}
+
+/** What a dashboard shows that a report can't take from it: Tableau doesn't give their content to extensions. */
+const NOT_IN_REPORTS = new Set(['quick-filter', 'parameter-control', 'page-filter', 'legend', 'title', 'text', 'image', 'web-page', 'extension']);
+
+/**
+ * "Dashboard layout": the dashboard's worksheet zones where Tableau draws them, without PixelPrint's own
+ * zones and hidden ones. A zone Tableau gives no position or size for keeps them undefined (the builder then
+ * sets the sheets out by itself). The builder fits the zones' own extent, not the dashboard's size: what the
+ * report leaves out along an edge (PixelPrint's strip, a title, legends) leaves no empty band on the page.
+ */
+function dashboardZones() {
+  if (!dashboard) return undefined;
+  const mine = new Set(pixelprintZones(dashboard, ownZoneIds()).map((z) => z.id));
+  const shown = dashboard.objects.filter((o) => !mine.has(o.id) && o.isVisible !== false);
+  const num = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : undefined);
+  const zones = shown
+    .filter((o) => String(o.type) === 'worksheet' && o.worksheet?.name)
+    .map((o) => ({ id: o.id, sheet: o.worksheet!.name, x: num(o.position?.x), y: num(o.position?.y), width: num(o.size?.width), height: num(o.size?.height), floating: !!o.isFloating }));
+  return { zones, others: shown.filter((o) => NOT_IN_REPORTS.has(String(o.type))).length };
+}
+
+/**
+ * Why the dashboard picture can't be added here: only Tableau Desktop (and Tableau Public's desktop app) has
+ * PixelPrint's helper next to it to draw it. Undefined where it can (or where Tableau doesn't say).
+ */
+function pictureOff(): string | undefined {
+  const where = tableauContext();
+  if (!where || where === 'desktop' || where === 'public-desktop') return undefined;
+  const name = where === 'cloud' ? 'Tableau Cloud' : where === 'server' ? 'Tableau Server' : where === 'public-web' ? 'Tableau Public' : 'a published dashboard';
+  return `Not available on ${name} yet: use Dashboard layout`;
 }
 
 /** "Create report" suggests the Tableau workbook's name + "_pixel_perfect" (the dashboard's, without the helper). */
@@ -1053,6 +1088,8 @@ function showBuilder(layout: ReportLayout): void {
     schedule: () => void leaveReport(() => openWindowScreen('schedule', currentReport?.id)),
     canSchedule: canSchedule(),
     scheduleOff: SCHEDULE_ONLY_PUBLISHED,
+    dashboardZones,
+    pictureOff: pictureOff(),
   }, layout);
 }
 
@@ -1347,7 +1384,12 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
     const shot = await dashboardShot();
     return shot
       ? { kind: 'image', url: `data:image/png;base64,${shot.base64}` }
-      : { kind: 'error', text: "Tableau's picture of the dashboard needs PixelPrint's helper running next to Tableau Desktop. The export leaves it out without it." };
+      : {
+          kind: 'error',
+          text: pictureOff()
+            ? "Tableau's exact picture of the dashboard can only be made on Tableau Desktop for now: the exports leave it out here. Use Dashboard layout to rebuild the dashboard from its sheets."
+            : "Tableau's picture of the dashboard needs PixelPrint's helper running next to Tableau Desktop. The export leaves it out without it.",
+        };
   }
   if (block.source.kind === 'text') return { kind: 'error', text: '' }; // drawn by the builder itself
   const name = block.source.sheet;

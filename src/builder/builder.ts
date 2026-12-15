@@ -13,6 +13,7 @@ import { paginate, rowsLabel, tableGrid, type TableGrid } from '../export/placed
 import { matchPreset, REPORT_PRESETS, type ReportPresetId } from '../report/reportPresets';
 import type { ReportContext } from '../report/context';
 import { blockBox, defaultSize, emptyPage, emptyText, fits, heldBy, keyOf, nearestFree, newId, overlaps, pageGeometry, pagesOf, type Cell, type PageGeometry } from './model';
+import { contentBox, evenZones, fitDashboard, type DashboardZone } from './dashboardLayout';
 import { htmlToText, textToHtml } from './text';
 import { filterPanel } from './filterPanel';
 import { visualSections, type VisualColumn } from './visualPanel';
@@ -82,6 +83,14 @@ export interface BuilderHost {
   canSchedule?: boolean;
   /** why it's greyed out */
   scheduleOff?: string;
+  /**
+   * "Dashboard layout": the dashboard's worksheet zones where Tableau draws them (PixelPrint's own zones, hidden
+   * zones and other objects left out; a zone Tableau gives no position or size for has none). `others`: how many
+   * texts, images, legends, filters … the dashboard shows that the report can't take.
+   */
+  dashboardZones?(): { zones: Array<{ id: number; sheet: string; x?: number; y?: number; width?: number; height?: number; floating: boolean }>; others: number } | undefined;
+  /** why the dashboard picture can't be added here (a published dashboard has no helper to draw it); absent: it can */
+  pictureOff?: string;
 }
 
 /** The filters and parameters the reports list, as the workbook keeps them. */
@@ -118,6 +127,15 @@ const ICON = {
   settings: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>',
 };
 const SHOW_LABEL: Record<ShowAs, string> = { table: 'Table', chart: 'Chart', tableau: 'Tableau visual' };
+/** What a palette card adds: a sheet, a text box, the dashboard's picture, or the dashboard rebuilt from its sheets ('layout'). */
+type PaletteKind = 'dashboard' | 'sheet' | 'text' | 'layout';
+/** The "Dashboard layout" card's key (a worksheet can't have a name with a newline in it). */
+const LAYOUT_KEY = '\nlayout';
+/** The smallest block the builder makes (resizing stops there too). */
+const MIN_SPAN = 2;
+const MIN_ROWS = 2;
+/** "Dashboard layout": the least height (points) a sheet gets under its heading, so a KPI's number still shows. */
+const MIN_BODY_PT = 30;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 export interface Builder {
@@ -369,15 +387,20 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   showName();
   nameBtn.hidden = !host.rename;
   saveAsBtn.hidden = !host.saveAs;
+  /** A short note in the bottom bar (a narrow window shows only the icon: the words stay as its tooltip and for screen readers). */
+  const say = (text: string, icon = ICON.check) => {
+    msgEl.hidden = false;
+    msgEl.innerHTML = `${icon}<span>${esc(text)}</span>`;
+    msgEl.classList.toggle('warn', icon === ICON.warn);
+    msgEl.classList.add('wrap');
+    msgEl.title = text;
+    msgEl.setAttribute('aria-label', text);
+  };
   /** After Save as… or a rename: the name, the cover's title and the Report panel follow. */
   const renamed = (text: string) => {
     showName();
     draw();
-    msgEl.hidden = false;
-    msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span>`;
-    // a narrow window shows only the tick: the words stay as its tooltip and for screen readers
-    msgEl.title = text;
-    msgEl.setAttribute('aria-label', text);
+    say(text);
   };
   nameBtn.addEventListener('click', () => {
     const from = host.reportName();
@@ -453,7 +476,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
    * the pages get the same dragover / drop they'd get from the browser's drag and drop, which
    * isn't reliable in Tableau's window. Starts after a few pixels, so a click is still a click.
    */
-  const paletteDrag = (e: PointerEvent, it: { key: string; kind: 'dashboard' | 'sheet' | 'text'; title: string }) => {
+  const paletteDrag = (e: PointerEvent, it: { key: string; kind: PaletteKind; title: string }) => {
     if (e.button !== 0) return;
     const src = e.currentTarget as HTMLElement;
     const x0 = e.clientX;
@@ -490,7 +513,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
         root.classList.add('dragging');
         src.classList.add('lifting');
         float = Object.assign(document.createElement('div'), { className: 'bd-drag-float' });
-        float.innerHTML = `${it.kind === 'text' ? ICON.text : ICON.chart}<span>${esc(it.title)}</span>`;
+        float.innerHTML = `${it.kind === 'text' ? ICON.text : it.kind === 'sheet' ? ICON.chart : ICON.dashboard}<span>${esc(it.title)}</span>`;
         document.body.appendChild(float);
         scrollTimer = window.setInterval(edgeScroll, 30);
       }
@@ -530,20 +553,50 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   };
 
   const drawPalette = () => {
-    // the dashboard's worksheets (the whole-dashboard picture isn't offered; one already on a page stays)
-    const items: Array<{ key: string; title: string; kind: 'dashboard' | 'sheet' | 'text' }> = host.sheets().map((s) => ({ key: s, title: host.titleOf(s), kind: 'sheet' as const }));
+    // the dashboard twice at the top: rebuilt from its sheets ("Dashboard layout", every sheet an ordinary
+    // block), and Tableau's own picture of it ("Dashboard picture", Desktop only); then its worksheets
+    const layoutZones = host.dashboardZones?.()?.zones.filter((z) => host.sheets().includes(z.sheet)) ?? [];
+    const items: Array<{ key: string; title: string; kind: PaletteKind }> = [
+      ...(layoutZones.length ? [{ key: LAYOUT_KEY, title: 'Dashboard layout', kind: 'layout' as const }] : []),
+      { key: 'dashboard', title: 'Dashboard picture', kind: 'dashboard' as const },
+      ...host.sheets().map((s) => ({ key: s, title: host.titleOf(s), kind: 'sheet' as const })),
+    ];
     cardsEl.replaceChildren(
       ...items.map((it) => {
         const card = document.createElement('div');
         card.className = 'bd-card';
         card.dataset.key = it.key;
-        const on = it.kind === 'text' ? [] : pagesOf(layout, it.key);
+        const on = it.kind === 'text' || it.kind === 'layout' ? [] : pagesOf(layout, it.key);
+        // the picture where it can't be made (a published dashboard): shown, greyed out, saying what to use
+        const off = it.kind === 'dashboard' ? host.pictureOff : undefined;
+        const sub =
+          it.kind === 'layout'
+            ? `Every sheet, as laid out (${layoutZones.length})`
+            : it.kind === 'dashboard'
+              ? (off ?? 'Exact image · Tableau Desktop')
+              : it.kind === 'text'
+                ? 'Type your own words'
+                : 'Not added yet';
+        const tip =
+          it.kind === 'layout'
+            ? 'The dashboard rebuilt on a page: every sheet where it is on the dashboard, each one a visual you can move, resize or restyle. Drag onto a page, or click + (a page with visuals on it gets a new page after it).'
+            : it.kind === 'dashboard'
+              ? (off ?? "The dashboard exactly as Tableau draws it, as one picture (Tableau Desktop, with PixelPrint's helper).")
+              : it.title;
         card.innerHTML = `
           <div class="bd-card-pic">${thumbHtml(it.key, it.kind)}</div>
-          <div class="bd-card-text"><b title="${esc(it.title)}">${esc(it.title)}</b>${on.length ? `<small class="bd-on">On page ${on.join(', ')}</small>` : `<small>${it.kind === 'text' ? 'Type your own words' : it.kind === 'dashboard' ? 'Whole dashboard' : 'Not added yet'}</small>`}</div>
-          <button type="button" class="bd-card-add" title="Add to the page" aria-label="Add ${esc(it.title)} to the page">${ICON.plus}</button>`;
+          <div class="bd-card-text"><b title="${esc(tip)}">${esc(it.title)}</b>${on.length && !off ? `<small class="bd-on">On page ${on.join(', ')}</small>` : `<small title="${esc(tip)}">${esc(on.length ? `On page ${on.join(', ')} · ${sub}` : sub)}</small>`}</div>
+          <button type="button" class="bd-card-add" title="${off ? esc(off) : 'Add to the page'}" aria-label="Add ${esc(it.title)} to the page"${off ? ' disabled' : ''}>${off ? ICON.lock : ICON.plus}</button>`;
         card.classList.toggle('used', on.length > 0);
         card.classList.toggle('tool', it.kind === 'text');
+        card.classList.toggle('whole', it.kind === 'layout' || it.kind === 'dashboard');
+        if (off) {
+          card.classList.add('off');
+          card.setAttribute('aria-disabled', 'true');
+          card.title = off;
+          card.addEventListener('dragstart', (e) => e.preventDefault());
+          return card;
+        }
         card.addEventListener('pointerdown', (e) => {
           if ((e.target as HTMLElement).closest('.bd-card-add')) return;
           paletteDrag(e, it);
@@ -553,13 +606,23 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
         return card;
       }),
     );
-    root.querySelector<HTMLElement>('.bd-count')!.textContent = String(items.length);
+    root.querySelector<HTMLElement>('.bd-count')!.textContent = String(host.sheets().length);
     filterCards();
-    void loadThumbs(items.filter((i) => i.kind !== 'text').map((i) => i.key));
+    void loadThumbs(items.filter((i) => i.kind === 'sheet' || (i.kind === 'dashboard' && !host.pictureOff)).map((i) => i.key));
   };
-  const thumbHtml = (key: string, kind: 'dashboard' | 'sheet' | 'text') => {
+  const thumbHtml = (key: string, kind: PaletteKind) => {
+    if (kind === 'layout') return layoutThumb();
     const url = thumbs.get(key);
     return url ? `<img alt="" src="${url}" />` : `<span class="bd-ph">${kind === 'text' ? ICON.text : kind === 'dashboard' ? ICON.dashboard : ICON.chart}</span>`;
+  };
+  /** The "Dashboard layout" card's picture: the dashboard's sheets as boxes where they are on it. */
+  const layoutThumb = (): string => {
+    const zones = measuredZones();
+    if (!zones) return `<span class="bd-ph">${ICON.dashboard}</span>`;
+    const { zones: z, size } = contentBox(zones);
+    const rects = z.map((r) => `<rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" />`).join('');
+    const pad = Math.max(size.width, size.height) * 0.02;
+    return `<svg class="bd-layout-pic" viewBox="${-pad} ${-pad} ${size.width + 2 * pad} ${size.height + 2 * pad}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" style="--sw:${Math.max(size.width, size.height) / 60}">${rects}</svg>`;
   };
   let thumbsBusy = false;
   const loadThumbs = async (keys: string[]) => {
@@ -578,7 +641,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   };
 
   // ---------------------------------------------------------------- adding
-  let dragging: { key: string; kind: 'dashboard' | 'sheet' | 'text' } | undefined;
+  let dragging: { key: string; kind: PaletteKind } | undefined;
 
   const newBlock = (key: string, kind: 'dashboard' | 'sheet' | 'text'): Omit<LayoutBlock, 'col' | 'row'> => {
     if (kind === 'text') return { id: newId(), source: { kind: 'text' }, show: 'table', text: emptyText(), ...defaultSize('text', 'table') };
@@ -587,7 +650,8 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   };
 
   /** "+ Add": the first free spot on the selected block's page, else the last page, else a new page. */
-  const addVisual = (key: string, kind: 'dashboard' | 'sheet' | 'text') => {
+  const addVisual = (key: string, kind: PaletteKind) => {
+    if (kind === 'layout') return addDashboardLayout();
     const block = newBlock(key, kind);
     const preferred = findBlock(selected)?.page ?? layout.pages[layout.pages.length - 1];
     const candidates = [preferred, ...layout.pages.filter((p) => p !== preferred)];
@@ -598,6 +662,82 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const page = emptyPage();
     layout.pages.push(page);
     place(page, { ...block, ...nearestFree(page, block.span, block.rows)! });
+  };
+
+  /** The dashboard's sheets where Tableau has them, or undefined when Tableau doesn't say for every one of them. */
+  const measuredZones = (): DashboardZone[] | undefined => {
+    const zones = host.dashboardZones?.()?.zones.filter((z) => host.sheets().includes(z.sheet)) ?? [];
+    const num = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+    if (!zones.length || !zones.every((z) => num(z.x) && num(z.y) && num(z.width) && num(z.height))) return undefined;
+    return zones.map((z) => ({ id: z.id, sheet: z.sheet, x: z.x!, y: z.y!, width: z.width!, height: z.height!, floating: z.floating }));
+  };
+
+  /**
+   * "Dashboard layout": the dashboard rebuilt on a page, each of its sheets an ordinary block where it is on
+   * the dashboard, the whole of it fitted on one page in its proportions. On `target` (the page it was dropped
+   * on, else the selected visual's page, else the last) when that page is empty; else on a new page after it,
+   * so it never goes over visuals already placed.
+   */
+  const addDashboardLayout = (target?: LayoutPage) => {
+    const listed = host.dashboardZones?.()?.zones.filter((z) => host.sheets().includes(z.sheet)) ?? [];
+    const others = host.dashboardZones?.()?.others ?? 0;
+    if (!listed.length) return say('This dashboard has no sheets to lay out.', ICON.warn);
+    const measured = measuredZones();
+    const asked = target ?? findBlock(selected)?.page ?? layout.pages[layout.pages.length - 1];
+    const empty = !asked.blocks.length && !asked.continues;
+    // a tall dashboard on a new report's only page: the report turns portrait ("Automatic" is landscape);
+    // otherwise the report keeps its orientation (it is the same for every page)
+    const before = host.page();
+    const box = measured ? contentBox(measured) : undefined;
+    const turned = !!box && before.orientation === 'auto' && box.size.height > box.size.width && empty && layout.pages.length === 1;
+    if (turned) host.setPage(before.pageSize, 'portrait');
+    const g = pageGeometry(host.page().pageSize, host.page().orientation);
+    const area = { width: g.usable.width, height: g.usable.height };
+    // Tableau doesn't say where the sheets are (no positions): an even grid of them on the page
+    const cellH = area.height / GRID_ROWS;
+    const fit = fitDashboard(box?.zones ?? evenZones(listed.map((z) => z.sheet), area), box?.size ?? area, {
+      cols: GRID_COLS,
+      rows: GRID_ROWS,
+      cellW: area.width / GRID_COLS,
+      cellH,
+      minSpan: MIN_SPAN,
+      // a block has a heading Tableau's zone doesn't: a short zone (a KPI band) gets room for its
+      // content under it (on a landscape page two rows would leave only the heading)
+      minRows: Math.max(MIN_ROWS, Math.ceil((HEAD_PT + GAP_PT + MIN_BODY_PT) / cellH)),
+    });
+    if (!fit.blocks.length) {
+      if (turned) host.setPage(before.pageSize, before.orientation);
+      return say("The dashboard's sheets couldn't be placed on a page.", ICON.warn);
+    }
+    let page = asked;
+    if (!empty) {
+      page = emptyPage();
+      let at = layout.pages.indexOf(asked) + 1;
+      while (layout.pages[at]?.continues) at++; // after the pages a table on it continues on
+      layout.pages.splice(at, 0, page);
+    }
+    // ordinary sheet blocks, as a sheet card adds them (only their place comes from the dashboard; a long
+    // table keeps its size here and runs on to the next pages)
+    for (const f of fit.blocks) page.blocks.push({ id: newId(), source: { kind: 'sheet', sheet: f.sheet }, show: host.defaultShow(f.sheet), col: f.col, span: f.span, row: f.row, rows: f.rows });
+    selected = undefined;
+    changed();
+    draw();
+    const n = fit.blocks.length;
+    const at = layout.pages.indexOf(page) + 1;
+    const why = { overlap: 'covered by another', 'too-small': 'no room', outside: 'not on the dashboard' } as const;
+    say(
+      [
+        `Dashboard layout added: ${n} visual${n === 1 ? '' : 's'} on page ${at}.`,
+        measured ? '' : "Tableau didn't say where the sheets are, so they're set out in an even grid.",
+        turned ? 'The report is now portrait, like the dashboard.' : '',
+        fit.dropped.length ? `Left out: ${fit.dropped.map((d) => `${host.titleOf(d.sheet)} (${why[d.why]})`).join(', ')}.` : '',
+        others ? "Text, images, legends and filters from Tableau aren't included." : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      fit.dropped.length ? ICON.warn : ICON.check,
+    );
+    pagesEl.querySelector(`.bd-page[data-page="${page.id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
 
   const place = (page: LayoutPage, block: LayoutBlock) => {
@@ -702,6 +842,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       if (!dragging) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      if (dragging.kind === 'layout') return layoutGhost(grid, !page.blocks.length && !page.continues);
       const size = defaultSize(dragging.kind, dragging.kind === 'sheet' ? host.defaultShow(dragging.key) : 'tableau');
       const at = cellAt(grid, e.clientX, e.clientY, size.span, size.rows);
       const spot = fits(page, at) ? at : nearestFree(page, size.span, size.rows, at.col, at.row);
@@ -713,6 +854,12 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     grid.addEventListener('drop', (e) => {
       if (!dragging) return;
       e.preventDefault();
+      if (dragging.kind === 'layout') {
+        grid.querySelectorAll('.bd-ghost').forEach((g) => g.remove());
+        dragging = undefined;
+        root.classList.remove('dragging');
+        return addDashboardLayout(page);
+      }
       const block = newBlock(dragging.key, dragging.kind);
       const at = cellAt(grid, e.clientX, e.clientY, block.span, block.rows);
       const spot = fits(page, at) ? at : (nearestFree(page, block.span, block.rows, at.col, at.row) ?? nearestFree(page, Math.min(6, block.span), Math.min(8, block.rows), at.col, at.row));
@@ -766,6 +913,13 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     position(g, c);
     g.classList.toggle('bad', !ok);
   };
+  /** Dragging "Dashboard layout": the whole page lights up; over visuals it says the dashboard gets a page of its own. */
+  const layoutGhost = (grid: HTMLElement, empty: boolean) => {
+    showGhost(grid, { col: 0, span: GRID_COLS, row: 0, rows: GRID_ROWS }, true);
+    const g = grid.querySelector<HTMLElement>('.bd-ghost')!;
+    g.classList.add('whole');
+    g.dataset.note = empty ? 'The dashboard goes on this page' : 'The dashboard goes on a new page after this one';
+  };
   /** A box on the grid; blocks keep the exports' gap around them (ghosts fill their cells). */
   const position = (el: HTMLElement, c: Cell, gap = el.classList.contains('bd-block') ? GAP_PT / 2 : 0) => {
     el.style.left = `calc(var(--cw) * ${c.col} + ${gap}px * var(--s))`;
@@ -786,7 +940,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const showLabel = b.source.kind === 'dashboard' ? 'Picture' : isText ? 'Text' : SHOW_LABEL[b.show];
     el.classList.toggle('text-block', isText);
     el.innerHTML = `
-      <div class="bd-block-head" title="Drag to move">${ICON.grip}<b>${esc(isText ? '' : titleOf(b))}</b><span class="bd-show">${showIcon}${showLabel}</span></div>
+      <div class="bd-block-head" title="Drag to move">${ICON.grip}<b title="${esc(isText ? '' : titleOf(b))}">${esc(isText ? '' : titleOf(b))}</b><span class="bd-show" title="${showLabel}">${showIcon}<span class="bd-show-label">${showLabel}</span></span></div>
       <div class="bd-block-filters" hidden></div>
       <div class="bd-block-body">${isText ? '' : '<div class="bd-loading">Drawing…</div>'}</div>
       <div class="bd-resize" title="Drag to resize"></div>`;
@@ -1378,13 +1532,14 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const body = box.querySelector<HTMLElement>('.bd-block-body')!;
     if (part?.slice) later(el, () => fillPart(body, t, part, t.title));
     else fillPart(body, t, part, t.title);
-    if (GRID_COLS - b.span <= 0) return el;
-    // the page as it would be: the table's column held, nothing else on it
-    const page = virtualBeside(b, k);
+    // the page as it would be: the table's column held, nothing else on it (none beside a full-width table:
+    // only "Dashboard layout" can be dropped there, and it goes on a page of its own)
+    const page = GRID_COLS - b.span > 0 ? virtualBeside(b, k) : undefined;
     grid.addEventListener('dragover', (e) => {
-      if (!dragging) return;
+      if (!dragging || (!page && dragging.kind !== 'layout')) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      if (dragging.kind === 'layout' || !page) return layoutGhost(grid, false);
       const size = fitSide(b, defaultSize(dragging.kind, dragging.kind === 'sheet' ? host.defaultShow(dragging.key) : 'tableau'));
       const at = cellAt(grid, e.clientX, e.clientY, size.span, size.rows);
       const spot = fits(page, at) ? at : nearestFree(page, size.span, size.rows, at.col, at.row);
@@ -1394,8 +1549,16 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       if (!grid.contains(e.relatedTarget as Node)) grid.querySelectorAll('.bd-ghost').forEach((g) => g.remove());
     });
     grid.addEventListener('drop', (e) => {
-      if (!dragging) return;
+      if (!dragging || (!page && dragging.kind !== 'layout')) return;
       e.preventDefault();
+      if (dragging.kind === 'layout') {
+        // the table's page and the pages it runs on stay together: the dashboard goes after them
+        grid.querySelectorAll('.bd-ghost').forEach((g) => g.remove());
+        dragging = undefined;
+        root.classList.remove('dragging');
+        return addDashboardLayout(findBlock(b.id)?.page);
+      }
+      if (!page) return;
       const block = newBlock(dragging.key, dragging.kind);
       const size = fitSide(b, block);
       const at = cellAt(grid, e.clientX, e.clientY, size.span, size.rows);
@@ -2065,6 +2228,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     },
     exported(text) {
       msgEl.hidden = false;
+      msgEl.classList.remove('warn', 'wrap');
       msgEl.title = text;
       msgEl.removeAttribute('aria-label');
       msgEl.innerHTML = `${ICON.check}<span>${esc(text)}</span>${host.canSchedule === false ? '' : '<button type="button" class="bd-link" data-act="msg-schedule">Schedule it</button>'}<button type="button" class="bd-link" data-act="msg-saved">See in Saved reports</button>`;

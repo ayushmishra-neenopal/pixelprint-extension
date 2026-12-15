@@ -670,3 +670,42 @@ body.panel .bd-showbar button[aria-checked='true'] { background: var(--m-accent)
 /* "Schedule this report" greyed out on Tableau Desktop (its tooltip says why) */
 body.panel .bd-foot .bd-btn[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
 body.panel .bd-foot .bd-btn[aria-disabled='true']:hover { background: #fff; border-color: var(--pp-line, #d5dee9); }
+
+/* ---------- the dashboard cards: "Dashboard layout" (its sheets as laid out) and "Dashboard picture" ---------- */
+.bd-card.whole .bd-card-pic { background: var(--pp-blue-soft, #eaf2fd); color: var(--pp-blue-2, #1f5fbf); }
+.bd-card.whole .bd-ph { color: var(--pp-blue-2, #1f5fbf); }
+.bd-card.whole small { line-height: 1.3; }
+.bd-card.whole + .bd-card:not(.whole) { margin-top: 8px; position: relative; }
+.bd-card.whole + .bd-card:not(.whole)::before { content: ''; position: absolute; left: 6px; right: 6px; top: -6px; border-top: 1px solid var(--m-line, #e3e8ef); }
+.bd .bd-layout-pic { width: 100%; height: 100%; padding: 3px; box-sizing: border-box; }
+.bd .bd-layout-pic rect { fill: #fff; stroke: var(--pp-blue, #2f80ed); stroke-width: var(--sw, 4); }
+/* the picture where it can't be made (a published dashboard): greyed out, not draggable */
+.bd-card.off { cursor: not-allowed; }
+.bd-card.off .bd-card-pic, .bd-card.off .bd-card-text b { opacity: 0.5; }
+.bd-card.off:hover { background: transparent; border-color: transparent; }
+.bd-card.off small { color: #8b97a9; }
+body.panel .bd-card.off .bd-card-add { opacity: 1; color: #9aa8b8; cursor: not-allowed; }
+body.panel .bd-card.off .bd-card-add:hover { background: transparent; color: #9aa8b8; }
+/* dragging "Dashboard layout" over a page: the whole page, and where the dashboard will go */
+.bd-ghost.whole { display: grid; place-items: center; }
+.bd-ghost.whole::after { content: attr(data-note); padding: 6px 12px; border-radius: 8px; background: var(--pp-blue, #2f80ed); color: #fff; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.bd-msg.warn { background: #fdf4e3; color: #7a4d00; }
+.bd-card.whole .bd-card-text small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* a longer note (what "Dashboard layout" left out): two lines, the whole of it in the tooltip */
+.bd-msg.wrap { padding-top: 3px; padding-bottom: 3px; }
+.bd-msg.wrap span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 12px; line-height: 1.25; }
+@media (max-width: 860px) {
+  .bd-msg.wrap span { display: none; }
+}
+
+/* a narrow visual (a KPI tile from "Dashboard layout"): the Table / Chart / Tableau visual badge is only its
+   icon, so the heading stays readable (the badge's tooltip names it) */
+.bd-block-head { container-type: inline-size; }
+@container (max-width: 210px) {
+  .bd-show { padding: 1px 3px; }
+  .bd-show .bd-show-label { display: none; }
+}
+/* a visual's chart fills its block as in the exports: the panel's framed preview (border, padding, margin) would
+   leave a short block (a KPI tile) almost no room for it */
+body.panel .bd-block-body .preview-chart { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
+body.panel .bd-block-body .preview-chart > img { min-height: 0; }
