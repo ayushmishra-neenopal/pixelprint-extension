@@ -38,7 +38,7 @@ import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import { placeTreemapsDocx, treemapMarker, treemapsOf } from './officeTreemap';
 import type { ChartPicture } from '../charts/model';
 import { HeightRule, LineRuleType } from 'docx';
-import { fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
+import { fitCrossTable, fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import type { PageGeometry } from '../builder/model';
 import { styleNumbers } from '../report/model';
@@ -341,7 +341,7 @@ function placedChildren(ctx: ReportContext, it: PlacedItem, width: number, ink: 
   if (it.kind === 'note') return [head, note(it.note ?? '')];
   if (it.kind === 'table') return [head, placedTableDocx(ctx, it, width)];
   const chart = it.data.chart!;
-  if (!chart.model && chart.table) return [head, ...crossTableBlock({ ...chart.table, title: '' }, width)];
+  if (!chart.model && chart.table) return [head, ...placedCrossDocx(chart.table, width / 20, it.box.height - HEAD_PT - 6)];
   if (!chart.model && chart.picture?.png) {
     const pic = chart.picture;
     const native = pic.pie || pic.scatter ? shapeChartRun(pic, width) : undefined;
@@ -797,6 +797,34 @@ function panelTable(m: ChartModel, panels: ChartModel[], usable: number, labelle
  * fields down the side, Tableau's formatted numbers, highlight colours as cell shading. The
  * header rows repeat on every page.
  */
+/** A text table in a placed block (`width` × `height` points): sized to fit it, as in the PDF and PowerPoint. */
+function placedCrossDocx(t: CrossTable, width: number, height: number): Array<Paragraph | Table> {
+  const f = fitCrossTable(t, width, height);
+  const size = Math.max(10, Math.round(f.fontSize * 2)); // half-points
+  const tw = f.widths.map((w) => Math.floor(w * 20));
+  const padY = Math.round(f.padY * 20);
+  const rows: TableRow[] = [];
+  if (f.colField) {
+    rows.push(new TableRow({ children: [...tw.slice(0, f.keyCols).map((w) => cell('', w, { size, padY })), cell(f.colField, tw.slice(f.keyCols).reduce((a, b) => a + b, 0), { align: 'center', bold: true, size, padY, color: '1F2933', span: tw.length - f.keyCols })] }));
+  }
+  rows.push(new TableRow({ children: f.heads.map((h, j) => cell(h, tw[j], { align: j >= f.keyCols ? 'right' : 'left', bold: true, size, padY, color: '1F2933', bottomRule: 'CBD2D9' })) }));
+  for (const r of f.rows) {
+    rows.push(new TableRow({ cantSplit: true, children: r.map((c, j) => cell(c.text, tw[j], { align: c.right ? 'right' : 'left', size, padY, color: hex(c.ink ?? '#1F2933'), fill: c.fill ? hex(c.fill) : undefined })) }));
+  }
+  const none = { style: BorderStyle.NONE, size: 0, color: 'auto' };
+  return [
+    new Table({
+      rows,
+      columnWidths: tw,
+      width: { size: tw.reduce((a, b) => a + b, 0), type: WidthType.DXA },
+      layout: TableLayoutType.FIXED,
+      borders: { top: none, left: none, right: none, insideVertical: none, bottom: { style: BorderStyle.SINGLE, size: 4, color: LINE }, insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: LINE } },
+    }),
+    ...(f.more ? [note(`+${f.more.toLocaleString('en-US')} more row${f.more === 1 ? '' : 's'}`)] : []),
+    ...(f.note ? [note(f.note)] : []),
+  ];
+}
+
 function crossTableBlock(t: CrossTable, usable: number): Array<Paragraph | Table> {
   const nRow = Math.max(1, t.rowFields.length);
   const nCol = t.colKeys.length;

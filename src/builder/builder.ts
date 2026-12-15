@@ -13,7 +13,7 @@ import { paginate, rowsLabel, tableGrid, type TableGrid } from '../export/placed
 import { matchPreset, REPORT_PRESETS, type ReportPresetId } from '../report/reportPresets';
 import type { ReportContext } from '../report/context';
 import { blockBox, defaultSize, emptyPage, emptyText, fits, heldBy, keyOf, nearestFree, newId, overlaps, pageGeometry, pagesOf, type Cell, type PageGeometry } from './model';
-import { contentBox, evenZones, fitDashboard, type DashboardZone } from './dashboardLayout';
+import { contentBox, evenZones, fitDashboard, growToFit, type DashboardZone } from './dashboardLayout';
 import { htmlToText, textToHtml } from './text';
 import { filterPanel } from './filterPanel';
 import { visualSections, type VisualColumn } from './visualPanel';
@@ -718,10 +718,12 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     }
     // ordinary sheet blocks, as a sheet card adds them (only their place comes from the dashboard; a long
     // table keeps its size here and runs on to the next pages)
-    for (const f of fit.blocks) page.blocks.push({ id: newId(), source: { kind: 'sheet', sheet: f.sheet }, show: host.defaultShow(f.sheet), col: f.col, span: f.span, row: f.row, rows: f.rows });
+    const added: LayoutBlock[] = fit.blocks.map((f) => ({ id: newId(), source: { kind: 'sheet', sheet: f.sheet }, show: host.defaultShow(f.sheet), col: f.col, span: f.span, row: f.row, rows: f.rows }));
+    page.blocks.push(...added);
     selected = undefined;
     changed();
     draw();
+    void makeReadable(page, added, cellH);
     const n = fit.blocks.length;
     const at = layout.pages.indexOf(page) + 1;
     const why = { overlap: 'covered by another', 'too-small': 'no room', outside: 'not on the dashboard' } as const;
@@ -738,6 +740,49 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       fit.dropped.length ? ICON.warn : ICON.check,
     );
     pagesEl.querySelector(`.bd-page[data-page="${page.id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+
+  /**
+   * "Dashboard layout", second step: a sheet whose content can't be read at the size the fitted dashboard gave it
+   * (a bar chart with many bars, a text table with many rows, in a short zone) gets the height it needs; what is
+   * under it moves down, and what no longer fits on the page goes to a new page after it.
+   */
+  const makeReadable = async (page: LayoutPage, added: LayoutBlock[], cellH: number) => {
+    const need = await Promise.all(
+      added.map(async (b) => {
+        const c = await host.content(b).catch(() => undefined);
+        // a table runs on to the next pages anyway: it can give up rows down to about five of its own
+        if (c?.kind === 'table') return Math.min(b.rows, Math.ceil((HEAD_PT + GAP_PT + 70) / cellH));
+        if (c?.kind !== 'chart') return 0;
+        const m = c.chart.model;
+        const t = c.chart.table;
+        const rowsFor = (body: number) => Math.ceil((HEAD_PT + GAP_PT + body) / cellH);
+        // body height (points) under the heading: a bar's label needs ~11 pt; axes, legend and padding ~40 pt
+        if (m && !m.panels && m.categories.length > 1) return rowsFor(m.horizontal ? m.categories.length * 11 + 40 : 80);
+        // a text table of a few rows or more: a line each
+        if (!m && t && t.rows.length > 2) return rowsFor((t.rows.length + (t.colField ? 2 : 1)) * 11 + 16);
+        // a KPI, a picture (treemap, pie, Tableau's own image): never grown; a tall one can give up room down to ~80 pt
+        return Math.min(b.rows, rowsFor(80));
+      }),
+    );
+    // the person may have changed the page meanwhile: only blocks still where they were placed
+    const here = added.filter((b) => page.blocks.includes(b));
+    if (!here.length || here.length !== added.length || !layout.pages.includes(page)) return;
+    if (added.every((b, i) => need[i] <= b.rows)) return;
+    const grown = growToFit(added, need, GRID_ROWS, Math.round(GRID_ROWS * 0.6), MIN_ROWS);
+    const moved = new Set(grown.next.map((b) => b.id));
+    page.blocks = page.blocks.filter((b) => !moved.has(b.id));
+    for (const g of grown.here) Object.assign(added.find((b) => b.id === g.id)!, { row: g.row, rows: g.rows });
+    if (grown.next.length) {
+      const next = emptyPage();
+      next.blocks = grown.next.map((g) => Object.assign(added.find((b) => b.id === g.id)!, { row: g.row, rows: g.rows }));
+      let at = layout.pages.indexOf(page) + 1;
+      while (layout.pages[at]?.continues) at++;
+      layout.pages.splice(at, 0, next);
+    }
+    changed();
+    draw();
+    if (grown.next.length) say(`Dashboard layout: some sheets got more room so their labels can be read; ${grown.next.length} moved on to the next page.`, ICON.check);
   };
 
   const place = (page: LayoutPage, block: LayoutBlock) => {

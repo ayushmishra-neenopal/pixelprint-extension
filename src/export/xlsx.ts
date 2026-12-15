@@ -29,6 +29,7 @@ const CHART_WIDTH_PX = 960;
 /** Chart height per point of the PDF's: S 160 pt → 296 px, M → 407, L → 555 (the PDF's proportions at 10 in wide). */
 const CHART_PX_PER_PT = 1.85;
 const ROW_PX = 20; // Excel's default row height (15 pt)
+const MIN_XLSX_CHART_PX = 170; // native charts on a placed page are at least this tall
 const PANEL_GAP_PX = 20; // 5c-5: between two panels side by side
 const PAGE_PX = 640; // 5c-5: printable height of a landscape A4 page at 100 % (6.8 in, a little less for safety)
 /** Above this many labelled points Excel's value labels (which can't hide overlaps) are left out. */
@@ -629,6 +630,8 @@ function placedXlsxItem(
   if (it.kind === 'table') return reach(placedXlsxTable(ws, ctx, it.full ?? it.data, it.grid ?? tableGrid(it.full ?? it.data, ctx), area.row + 1, area.col + 1) + 1);
   const chart = it.data.chart!;
   if (!chart.model && chart.table) return reach(placedXlsxCross(ws, chart.table, area.row + 1, area.col + 1) + 1);
+  // a native chart shorter than this can't show its axis labels in Excel; what's under it moves down
+  if (area.height < MIN_XLSX_CHART_PX) area = { ...area, height: MIN_XLSX_CHART_PX };
   const rows = Math.ceil(area.height / ROW_PX);
   if (!chart.model && chart.picture?.png) {
     const pic = chart.picture;
@@ -857,17 +860,24 @@ function placedXlsxCross(ws: Worksheet, t: CrossTable, row: number, col: number)
   [...t.rowFields, ...t.colKeys].forEach((h, i) => {
     const cell = ws.getCell(row, col + i);
     cell.value = h;
-    cell.font = { bold: true };
+    cell.font = { bold: true, size: 9 };
+    cell.alignment = { wrapText: true, vertical: 'bottom', horizontal: i < nRow ? 'left' : 'right' };
     cell.border = { bottom: { style: 'thin', color: { argb: LINE } } };
   });
+  // the page's grid columns are narrow: labels wrap, numbers shrink to fit rather than being cut
   t.rows.forEach((r, ri) => {
-    r.keys.forEach((k, i) => (ws.getCell(row + 1 + ri, col + i).value = k));
+    r.keys.forEach((k, i) => {
+      const cell = ws.getCell(row + 1 + ri, col + i);
+      cell.value = k;
+      cell.font = { size: 9 };
+      cell.alignment = { wrapText: true, vertical: 'middle' };
+    });
     r.cells.forEach((c, i) => {
       const cell = ws.getCell(row + 1 + ri, col + nRow + i);
       cell.value = c?.text ?? '';
-      cell.alignment = { horizontal: 'right' };
+      cell.alignment = { horizontal: 'right', vertical: 'middle', shrinkToFit: true };
       if (c?.fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(c.fill) } };
-      if (c?.ink) cell.font = { color: { argb: argb(c.ink) } };
+      cell.font = c?.ink ? { size: 9, color: { argb: argb(c.ink) } } : { size: 9 };
     });
   });
   return t.rows.length + 1;

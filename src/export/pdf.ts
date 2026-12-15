@@ -11,7 +11,7 @@ import { themeOf, type ReportTheme } from '../report/theme';
 import type { SheetChart } from '../charts/model';
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import type { Cell, SheetData } from '../tableau/sheets';
-import { fitHeader, fitHeading, fitText, placedContents, type PlacedItem, type PlacedPlan } from './placed';
+import { fitCrossTable, fitHeader, fitHeading, fitText, placedContents, type FittedCross, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths, type GridLine, type TableGrid } from './placedTable';
 import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableFont, tableLook, type TableFont } from '../report/tableStyle';
 
@@ -201,7 +201,7 @@ function placedBlock(ctx: ReportContext, item: PlacedItem, ink: string): unknown
       p.captured && p.png ? { image: `data:image/png;base64,${p.png.base64}`, fit: [w, h] } : { svg: p.svg, fit: [w, h], options: { warningCallback: svgWarning } },
     ];
   }
-  if (!chart.model && chart.table) return [head, crossTablePdf({ ...chart.table, title: '' }, w)];
+  if (!chart.model && chart.table) return [head, placedCrossPdf(fitCrossTable(chart.table, w, h))];
   return [head, { text: `Chart not drawn: ${chart.problem ?? 'it could not be built'}`, style: 'meta', italics: true }];
 }
 
@@ -431,6 +431,29 @@ function sheetSection(ctx: ReportContext, data: SheetData, generated: string, us
 /** SVG warnings, minus the expected one per chart label (see the font primer above). */
 function svgWarning(message: string): void {
   if (!message.startsWith('SVGElemText: failed to open font')) console.warn('[PixelPrint] chart SVG:', message);
+}
+
+/** A text table fitted to its block (fitCrossTable): fixed widths, one line a cell, the rows that fit. */
+function placedCrossPdf(f: FittedCross): unknown[] {
+  const nCol = f.widths.length;
+  const body: unknown[][] = [];
+  if (f.colField) body.push([...Array(f.keyCols).fill({ text: '' }), { text: f.colField, colSpan: nCol - f.keyCols, alignment: 'center', bold: true, noWrap: true }, ...Array(Math.max(0, nCol - f.keyCols - 1)).fill({})]);
+  body.push(f.heads.map((h, j) => ({ text: h, bold: true, alignment: j >= f.keyCols ? 'right' : 'left' })));
+  for (const r of f.rows) body.push(r.map((c) => ({ text: c.text, noWrap: true, alignment: c.right ? 'right' : 'left', ...(c.fill ? { fillColor: c.fill, color: c.ink } : {}) })));
+  const rule = {
+    hLineColor: () => '#D9E2EC',
+    vLineWidth: () => 0,
+    hLineWidth: (i: number) => (i === 0 ? 0 : 0.5),
+    paddingLeft: () => f.padX,
+    paddingRight: () => f.padX,
+    paddingTop: () => f.padY,
+    paddingBottom: () => f.padY,
+  };
+  return [
+    { table: { headerRows: f.colField ? 2 : 1, widths: f.widths.map((w) => Math.max(1, w - 2 * f.padX)), body, dontBreakRows: true }, layout: rule, fontSize: f.fontSize },
+    ...(f.more ? [{ text: `+${f.more.toLocaleString('en-US')} more row${f.more === 1 ? '' : 's'}`, style: 'meta', italics: true, fontSize: 6.5, margin: [0, 1, 0, 0] }] : []),
+    ...(f.note ? [{ text: f.note, style: 'meta', italics: true, fontSize: 6.5, noWrap: true, margin: [0, 1, 0, 0] }] : []),
+  ];
 }
 
 /** A Tableau text or highlight table: column field over its values, row fields down the side, highlight fills. */

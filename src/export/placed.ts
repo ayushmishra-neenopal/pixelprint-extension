@@ -5,6 +5,7 @@
 
 import type { LayoutBlock, LayoutPage, ReportLayout, TextContent } from '../app/store';
 import type { ChartModel } from '../charts/model';
+import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import { blockBox, pageGeometry, readingOrder, type PageGeometry } from '../builder/model';
 import type { SheetData } from '../tableau/sheets';
 import type { PdfOptions } from './pdf';
@@ -170,6 +171,91 @@ export function fitHeader(text: string, width: number, fontSize: number, charEm 
   const rest = flat.slice(first.length).trimStart();
   const second = cutTo(rest, room, charEm, true).trimEnd();
   return widthOf(second) + ELLIPSIS_EM <= room ? `${first}${second}…` : `${first}${cutTo(rest, room, charEm, true, 0).trimEnd()}`;
+}
+
+/** A text table (Tableau text / highlight table) fitted to a block: what the PDF draws, row for row. */
+export interface FittedCross {
+  fontSize: number;
+  widths: number[]; // points, summing to the block's width
+  padX: number;
+  padY: number;
+  keyCols: number; // the row field columns before the values
+  colField: string; // over the value columns ('' = none)
+  heads: string[]; // row field labels, then the column keys (cut to two lines)
+  rows: Array<Array<{ text: string; right: boolean; fill?: string; ink?: string }>>;
+  more: number; // rows left out for room ("+N more rows")
+  note: string; // the table's note, cut to one line ('' = none or no room)
+}
+
+/**
+ * A text table fitted to a placed block of `width` × `height` points: the largest text size (9 down to 5 pt)
+ * at which its columns fit across and its rows down; below that, the smallest size, columns shared out by
+ * their texts' widths (texts cut with "…"), and as many rows as fit, the rest counted in `more`.
+ * Without this, a table on a small block (a dashboard layout's) printed at full size over its neighbours.
+ */
+export function fitCrossTable(t: CrossTable, width: number, height: number): FittedCross {
+  const nRow = Math.max(1, t.rowFields.length);
+  const cols = nRow + t.colKeys.length;
+  const padX = 3;
+  const padY = 2;
+  const heads = [...[...Array(nRow).keys()].map((i) => t.rowFields[i] ?? ''), ...t.colKeys];
+  const cellsOf = (r: CrossTable['rows'][number]) => [
+    ...[...Array(nRow).keys()].map((i) => ({ text: r.keys[i] ?? '', right: false } as { text: string; right: boolean; fill?: string; ink?: string })),
+    ...t.colKeys.map((_, j) => {
+      const c = r.cells[j];
+      return { text: c?.text ?? '', right: isNumericCell(c), ...(c?.fill ? { fill: c.fill, ink: c.ink } : {}) };
+    }),
+  ];
+  const all = t.rows.map(cellsOf);
+  const em = (text: string, bold: boolean) => sum(emsOf(text, 0.52, bold));
+  // a column's natural width in em: its longest cell, or its header over two lines (its longest word at least)
+  const natural = [...Array(cols).keys()].map((j) => {
+    const head = heads[j].trim();
+    const words = head.split(/\s+/).map((w) => em(w, true));
+    const headEm = Math.max(0, ...words, em(head, true) / 2);
+    return Math.max(headEm, ...all.map((r) => em(r[j].text, false)));
+  });
+  const noteText = t.notes[0] ?? '';
+  const lineOf = (f: number) => f * 1.17 + 2 * padY + 0.5;
+  const need = (f: number, rows: number) => {
+    // a header of several words may wrap once the columns are shared out: room for its second line
+    const twoLines = heads.some((h, j) => /\s/.test(h.trim()) || em(h, true) > natural[j] + 0.01);
+    return (t.colField ? lineOf(f) : 0) + (twoLines ? lineOf(f) + f * 1.17 : lineOf(f)) + rows * lineOf(f) + (noteText ? 9 : 0);
+  };
+  const across = (f: number) => natural.reduce((a, n) => a + n * f + 2 * padX, 0);
+  let fontSize = 5;
+  for (let f = 9; f >= 5; f -= 0.5) {
+    if (across(f) <= width && need(f, all.length) <= height) {
+      fontSize = f;
+      break;
+    }
+    if (f === 5) {
+      // nothing fits whole: the largest size whose columns fit across, rows cut below
+      for (let g = 9; g >= 5; g -= 0.5) if (across(g) <= width || g === 5) { fontSize = g; break; }
+    }
+  }
+  // columns share the block's width in proportion to their natural widths
+  const nat = natural.map((n) => n * fontSize + 2 * padX);
+  const k = width / Math.max(1, sum(nat));
+  const widths = nat.map((n) => n * k);
+  let shown = all.length;
+  const showNote = noteText && need(fontSize, 0) + lineOf(fontSize) <= height;
+  const room = height - need(fontSize, 0) + (showNote ? 0 : noteText ? 9 : 0);
+  const fitRows = Math.max(1, Math.floor(room / lineOf(fontSize)));
+  if (fitRows < all.length) shown = Math.max(1, fitRows - 1); // a line for "+N more rows"
+  const cut = (text: string, w: number, bold: boolean) => (text ? fitText(text, Math.max(4, w - 2 * padX), fontSize, 0.52, bold) : text);
+  return {
+    fontSize,
+    widths,
+    padX,
+    padY,
+    keyCols: nRow,
+    colField: t.colField ? fitText(t.colField, Math.max(4, sum(widths.slice(nRow)) - 2 * padX), fontSize, 0.52, true) : '',
+    heads: heads.map((h, j) => (h ? fitHeader(h, Math.max(4, widths[j] - 2 * padX), fontSize) : h)),
+    rows: all.slice(0, shown).map((r) => r.map((c, j) => ({ ...c, text: cut(c.text, widths[j], false) }))),
+    more: all.length - shown,
+    note: showNote ? fitText(noteText, width, 6.5) : '',
+  };
 }
 
 export interface Box {
@@ -341,15 +427,20 @@ export const placedBlocks = (layout: ReportLayout): LayoutBlock[] => readingOrde
  * The PDF draws charts as SVG at their box's size (ECharts measures text here, not in the PDF
  * worker): fills chart.svg / width / height of every placed chart.
  */
+/** The least plot height of a placed chart (points): below it a chart has no room for its bars. */
+const PLACED_MIN_PLOT = 40;
+
 export async function drawPlacedCharts(plan: PlacedPlan): Promise<void> {
   const charts = placedCharts(plan);
   if (!charts.length) return;
   const { chartSvg, PDF_CHART_FONT_SIZE } = await import('../charts/render');
   for (const { model, item } of charts) {
     const height = item.box.height - HEAD_PT - 4;
-    const plot = Math.max(110, Math.round(height - (model.caption ? 44 : 34)));
+    // the chart drawn at its block's own height: a taller image would be shrunk whole into the block, its text
+    // with it (short blocks, such as a dashboard layout's, printed charts with unreadable labels)
+    const plot = Math.max(PLACED_MIN_PLOT, Math.round(height - (model.caption ? 44 : 34)));
     try {
-      const { svg, width, height: h } = chartSvg({ ...model, height: plot }, { width: Math.round(item.box.width), fontSize: PDF_CHART_FONT_SIZE, maxHeight: Math.round(height) });
+      const { svg, width, height: h } = chartSvg({ ...model, height: plot }, { width: Math.round(item.box.width), fontSize: PDF_CHART_FONT_SIZE, maxHeight: Math.round(height), minPlot: PLACED_MIN_PLOT });
       item.data = { ...item.data, chart: { ...item.data.chart!, svg, width, height: h } };
     } catch (err) {
       item.data = { ...item.data, chart: { ...item.data.chart!, model: undefined, problem: `the chart couldn't be drawn: ${err instanceof Error ? err.message : String(err)}` } };

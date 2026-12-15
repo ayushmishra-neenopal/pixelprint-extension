@@ -7,7 +7,7 @@ import { brandTextColor, contrastText } from '../report/template';
 import { themeOf } from '../report/theme';
 import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableLook } from '../report/tableStyle';
 import type { SheetData } from '../tableau/sheets';
-import { fitHeader, fitHeading, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
+import { fitCrossTable, fitHeader, fitHeading, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
@@ -468,25 +468,28 @@ function placedChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, item: PlacedItem, 
 }
 
 /** A Tableau text or highlight table at its box (the rows that fit; highlight fills kept). */
-function placedCrossTable(slide: PptxGenJS.Slide, t: CrossTable, area: { x: number; y: number; w: number; h: number }, scale: number): void {
-  const fontSize = Math.max(6.5, 7.5 * scale);
-  const rowH = fontSize / 72 + 0.1;
-  const nRow = Math.max(1, t.rowFields.length);
-  const fits = Math.max(1, Math.floor(area.h / rowH) - 1 - (t.colField ? 1 : 0));
+function placedCrossTable(slide: PptxGenJS.Slide, t: CrossTable, area: { x: number; y: number; w: number; h: number }, _scale: number): void {
+  // sized to its block as in the PDF: the largest text size at which every column and as many rows as possible fit
+  const f = fitCrossTable(t, area.w * 72, area.h * 72);
+  const { fontSize } = f;
   const none = { type: 'none' as const };
   const border = { type: 'solid' as const, pt: 0.5, color: LINE };
-  const cell = (text: string, align: 'left' | 'right' | 'center', o: PptxGenJS.TableCellProps = {}): PptxGenJS.TableCell => ({ text, options: { bold: true, color: '1F2933', fontSize, fontFace: FONT, align, border: [none, none, border, none], ...o } });
+  const cell = (text: string, align: 'left' | 'right' | 'center', o: PptxGenJS.TableCellProps = {}): PptxGenJS.TableCell => ({ text, options: { bold: true, color: '1F2933', fontSize, fontFace: FONT, align, valign: 'bottom', border: [none, none, border, none], ...o } });
   const table: PptxGenJS.TableRow[] = [];
-  if (t.colField) table.push([...[...Array(nRow).keys()].map(() => cell('', 'left', { border: [none, none, none, none] })), cell(t.colField, 'center', { colspan: t.colKeys.length, border: [none, none, none, none] })]);
-  table.push([...[...Array(nRow).keys()].map((i) => cell(t.rowFields[i] ?? '', 'left')), ...t.colKeys.map((c) => cell(c, 'right'))]);
-  for (const r of t.rows.slice(0, fits)) {
-    table.push([
-      ...[...Array(nRow).keys()].map((i): PptxGenJS.TableCell => ({ text: r.keys[i] ?? '', options: { color: '1F2933', fontSize, fontFace: FONT, align: 'left', border: [none, none, border, none] } })),
-      ...r.cells.map((c): PptxGenJS.TableCell => ({ text: c?.text ?? '', options: { color: hex(c?.ink ?? '#1F2933'), fontSize, fontFace: FONT, align: isNumericCell(c) ? 'right' : 'left', border: [none, none, border, none], ...(c?.fill ? { fill: { color: hex(c.fill) } } : {}) } })),
-    ]);
+  const nCol = f.widths.length;
+  if (f.colField) table.push([...[...Array(f.keyCols).keys()].map(() => cell('', 'left', { border: [none, none, none, none] })), cell(f.colField, 'center', { colspan: nCol - f.keyCols, border: [none, none, none, none] })]);
+  table.push(f.heads.map((h, j) => cell(h, j >= f.keyCols ? 'right' : 'left')));
+  for (const r of f.rows) {
+    table.push(r.map((c): PptxGenJS.TableCell => ({ text: c.text, options: { color: hex(c.ink ?? '#1F2933'), fontSize, fontFace: FONT, align: c.right ? 'right' : 'left', border: [none, none, border, none], ...(c.fill ? { fill: { color: hex(c.fill) } } : {}) } })));
   }
-  const cols = nRow + t.colKeys.length;
-  slide.addTable(table, { x: area.x, y: area.y, w: area.w, colW: Array(cols).fill(area.w / cols), rowH, margin: [0.01, 0.04, 0.01, 0.04], autoPage: false });
+  const rowH = (fontSize * 1.17 + 2 * f.padY + 0.5) / 72;
+  const pad = [f.padY / 72, f.padX / 72, f.padY / 72, f.padX / 72];
+  slide.addTable(table, { x: area.x, y: area.y, w: area.w, colW: f.widths.map((w) => w / 72), rowH, margin: pad as [number, number, number, number], autoPage: false });
+  const lines = [f.more ? `+${f.more.toLocaleString('en-US')} more row${f.more === 1 ? '' : 's'}` : '', f.note].filter(Boolean);
+  if (lines.length) {
+    const used = rowH * (f.rows.length + 1) + (f.colField ? rowH : 0) + (f.heads.some((h) => h.includes('\n')) ? fontSize * 1.17 / 72 : 0);
+    slide.addText(lines.join('\n'), { x: area.x, y: Math.min(area.y + used, area.y + area.h - (lines.length * 9) / 72), w: area.w, h: (lines.length * 9) / 72, fontSize: 6.5, italic: true, color: MUTED, fontFace: FONT, margin: 0, valign: 'top', fit: 'none', wrap: false });
+  }
 }
 
 /** A pie as PowerPoint's own pie chart: slices in Tableau's colours, percentages on them, the legend on the right. */
@@ -1224,7 +1227,8 @@ function nativeChart(
     catAxisLabelColor: MUTED,
     catAxisLabelFontFace: FONT,
     // about 20 labels across a full-width chart, fewer across a panel
-    catAxisLabelFrequency: String(Math.max(1, Math.ceil(many / (panel ? Math.max(2, Math.floor(box.w * 1.5)) : MAX_CATEGORY_LABELS)))),
+    // horizontal bars: as many labels as fit down the chart (a 9 pt label needs ~12 pt), so they don't pile up
+    catAxisLabelFrequency: String(Math.max(1, Math.ceil(many / (panel ? Math.max(2, Math.floor(box.w * 1.5)) : m.horizontal ? Math.max(2, Math.floor((box.h * 72 - 40) / 12)) : MAX_CATEGORY_LABELS)))),
     catAxisLineColor: 'CBD2D9',
     catGridLine: { style: 'none' },
   };

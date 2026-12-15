@@ -33,6 +33,7 @@ export interface ChartDrawOptions {
   fontSize: number; // axis labels; the legend is the same size
   fontFamily?: string;
   maxHeight?: number; // the whole image (legend included) shrinks to this, never below MIN_PLOT
+  minPlot?: number; // a smaller floor than MIN_PLOT (placed blocks: the image must fit its block)
 }
 
 const MIN_PLOT = 110;
@@ -54,7 +55,7 @@ export function chartSvg(m: ChartModel, o: ChartDrawOptions): { svg: string; wid
   const fs = o.fontSize;
   const font = o.fontFamily ?? CHART_FONTS;
   const legendH = legendHeight(m, o.width, fs);
-  const plot = o.maxHeight ? Math.max(MIN_PLOT, Math.min(m.height, o.maxHeight - legendH)) : m.height;
+  const plot = o.maxHeight ? Math.max(o.minPlot ?? MIN_PLOT, Math.min(m.height, o.maxHeight - legendH)) : m.height;
   const height = Math.round(plot + legendH);
   return render(option(m, o.width, legendH, fs, font), o.width, height);
 }

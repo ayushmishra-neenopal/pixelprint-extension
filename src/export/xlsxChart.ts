@@ -140,6 +140,8 @@ export function chartXml(job: ChartJob): string {
   const firstYear = time || dated ? new Date(m.categories[0] as number).getUTCFullYear() : 0;
   const withYear = (time || dated) && new Date(m.categories[n - 1] as number).getUTCFullYear() !== firstYear;
   const catFormat = dated ? (m.grain === 'month' ? 'mmm yyyy' : withYear ? 'dd-mmm-yy' : 'dd-mmm') : 'General';
+  // horizontal bars: as many labels as fit down the plot (a 9 pt label needs ~12 pt), so they don't pile up
+  const labelSkip = horizontal && !time ? Math.ceil(n / Math.max(2, Math.floor((plotIn * 72) / 12))) : 1;
   const catAxis = (a: 0 | 1): string => {
     const common =
       `<c:axId val="${AX.cat[a]}"/><c:scaling><c:orientation val="${horizontal ? 'maxMin' : 'minMax'}"/></c:scaling><c:delete val="${a}"/><c:axPos val="${horizontal ? 'l' : 'b'}"/>` +
@@ -148,7 +150,7 @@ export function chartXml(job: ChartJob): string {
     // auto 0 = the axis type is chosen, not guessed from the data (a text axis stays text)
     return time
       ? `<c:dateAx>${common}<c:auto val="0"/><c:lblOffset val="100"/><c:baseTimeUnit val="days"/></c:dateAx>`
-      : `<c:catAx>${common}<c:auto val="0"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`;
+      : `<c:catAx>${common}<c:auto val="0"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/>${labelSkip > 1 ? `<c:tickLblSkip val="${labelSkip}"/>` : ''}<c:noMultiLvlLbl val="0"/></c:catAx>`;
   };
   const title = (text: string, rotate: boolean) =>
     `<c:title><c:tx><c:rich><a:bodyPr${rotate ? ' rot="-5400000" vert="horz"' : ''}/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0">${fill(MUTED)}</a:defRPr></a:pPr>` +

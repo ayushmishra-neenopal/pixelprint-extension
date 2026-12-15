@@ -423,3 +423,58 @@ export function evenZones(sheets: string[], size: { width: number; height: numbe
   const h = size.height / down;
   return sheets.map((sheet, i) => ({ id: i, sheet, x: (i % across) * w, y: Math.floor(i / across) * h, width: w, height: h }));
 }
+
+/**
+ * "Dashboard layout", readable: `need[i]` is how many rows blocks[i]'s content needs to be read (a bar chart with many
+ * bars, a text table with many rows; 0 or less: unknown, it keeps its size). A block short of rows grows to its need
+ * (at most `maxRows`); what is under it moves down, an empty gap taking up the push first. If that runs past the
+ * page's last row, blocks with more rows than they need give some up (evenly, never below their need or `minRows`)
+ * until it fits. Only when even that is not enough do blocks go on to the next page: one at the page's foot keeps
+ * the room left if that is at least its size on the dashboard; the others move, in the same order and columns.
+ */
+export function growToFit<T extends { col: number; span: number; row: number; rows: number }>(
+  blocks: T[],
+  need: number[],
+  rows: number,
+  maxRows = rows,
+  minRows = 1,
+): { here: T[]; next: T[] } {
+  const want = blocks.map((b, i) => (need[i] > b.rows ? Math.max(b.rows, Math.min(maxRows, Math.round(need[i]))) : b.rows));
+  const least = blocks.map((b, i) => (need[i] > 0 && need[i] < b.rows ? Math.max(minRows, Math.round(need[i])) : b.rows));
+  const at = (t: number) => stackBlocks(blocks, want.map((w, i) => (w > blocks[i].rows ? w : w - Math.floor(t * (w - least[i])))), rows);
+  let out = at(0);
+  for (let k = 1; k <= 10 && out.some((b) => b.row + b.rows > rows); k++) out = at(k / 10);
+  const over = out.filter((b) => b.row + b.rows > rows);
+  if (!over.length) return { here: out, next: [] };
+  const here = out.filter((b) => b.row + b.rows <= rows);
+  const top = Math.min(...over.map((b) => b.row));
+  return { here, next: over.map((b) => ({ ...b, row: b.row - top, rows: Math.min(rows, b.rows) })) };
+}
+
+/**
+ * Blocks at `target[i]` rows, each moved by as much as the blocks above it (sharing columns) changed: down by their
+ * growth less the empty gap between (a gap of a row stays), up by their shrinking. One at the page's foot short of
+ * room keeps what is left if that is at least its own size.
+ */
+function stackBlocks<T extends { col: number; span: number; row: number; rows: number }>(blocks: T[], target: number[], rows: number): T[] {
+  const order = blocks.map((_, i) => i).sort((a, b) => blocks[a].row - blocks[b].row || blocks[a].col - blocks[b].col);
+  const out = blocks.map((b) => ({ ...b }));
+  const across = (a: { col: number; span: number }, b: { col: number; span: number }) => a.col < b.col + b.span && b.col < a.col + a.span;
+  for (const i of order) {
+    const b = blocks[i];
+    let move: number | undefined;
+    for (const j of order) {
+      const a = blocks[j];
+      if (j === i || !across(a, b) || a.row + a.rows > b.row) continue;
+      const shift = out[j].row + out[j].rows - (a.row + a.rows);
+      const gap = b.row - (a.row + a.rows);
+      const eff = shift > 0 ? Math.max(0, shift - Math.max(0, gap - 1)) : shift;
+      move = move === undefined ? eff : Math.max(move, eff);
+    }
+    const row = Math.max(0, b.row + (move ?? 0));
+    out[i].row = row;
+    const want = target[i];
+    out[i].rows = row + want <= rows || rows - row < Math.min(want, b.rows) ? want : rows - row;
+  }
+  return out;
+}
