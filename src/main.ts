@@ -33,7 +33,7 @@ import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
 import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
-import { captureSheet, forgetImages, imageSvg, workbookName } from './tableau/viewImage';
+import { captureSheet, forgetImages, helperRunning, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage, pixelprintZones } from './tableau/cleanDashboard';
 import { duplicateReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
@@ -140,13 +140,27 @@ function dashboardZones() {
   return { zones, others: shown.filter((o) => NOT_IN_REPORTS.has(String(o.type))).length };
 }
 
+/** On Tableau Desktop: whether PixelPrint's helper answered when last asked (undefined: not asked yet). */
+let helperUp: boolean | undefined;
+const HELPER_NEEDED = "Needs PixelPrint's helper running on this computer: use Dashboard layout";
+/** Ask whether the helper runs (Desktop only); the builder's cards follow when the answer changes. */
+function checkHelper(): void {
+  const where = tableauContext();
+  if (where && where !== 'desktop' && where !== 'public-desktop') return;
+  void helperRunning().then((up) => {
+    if (up === helperUp) return;
+    helperUp = up;
+    builder?.relayout();
+  });
+}
+
 /**
  * Why the dashboard picture can't be added here: only Tableau Desktop (and Tableau Public's desktop app) has
  * PixelPrint's helper next to it to draw it. Undefined where it can (or where Tableau doesn't say).
  */
 function pictureOff(): string | undefined {
   const where = tableauContext();
-  if (!where || where === 'desktop' || where === 'public-desktop') return undefined;
+  if (!where || where === 'desktop' || where === 'public-desktop') return helperUp === false ? HELPER_NEEDED : undefined;
   const name = where === 'cloud' ? 'Tableau Cloud' : where === 'server' ? 'Tableau Server' : where === 'public-web' ? 'Tableau Public' : 'a published dashboard';
   return `Not available on ${name} yet: use Dashboard layout`;
 }
@@ -1090,8 +1104,12 @@ function showBuilder(layout: ReportLayout): void {
     canSchedule: canSchedule(),
     scheduleOff: SCHEDULE_ONLY_PUBLISHED,
     dashboardZones,
-    pictureOff: pictureOff(),
+    // read at each redraw: on Desktop it follows whether the helper is running (checkHelper)
+    get pictureOff() {
+      return pictureOff();
+    },
   }, layout);
+  checkHelper();
 }
 
 /** The open report has changes that aren't saved yet. */
@@ -1389,7 +1407,7 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
           kind: 'error',
           text: pictureOff()
             ? "Tableau's exact picture of the dashboard can only be made on Tableau Desktop for now: the exports leave it out here. Use Dashboard layout to rebuild the dashboard from its sheets."
-            : "Tableau's picture of the dashboard needs PixelPrint's helper running next to Tableau Desktop. The export leaves it out without it.",
+            : "Tableau's exact picture of the dashboard is taken by PixelPrint's helper, a small program that runs on this computer next to Tableau Desktop, and it isn't running. The exports leave this picture out. Remove it and use Dashboard layout (it rebuilds the dashboard from its sheets), or start the helper and reopen the report.",
         };
   }
   if (block.source.kind === 'text') return { kind: 'error', text: '' }; // drawn by the builder itself

@@ -22,6 +22,20 @@ function warn(message: string): void {
 }
 
 /**
+ * Whether PixelPrint's helper answers on this computer (the dashboard's picture needs it). Asked at most every
+ * 10 seconds; a helper that isn't running answers at once (connection refused), so this is quick.
+ */
+let helperSeen: { at: number; up: Promise<boolean> } | undefined;
+export function helperRunning(): Promise<boolean> {
+  if (helperSeen && Date.now() - helperSeen.at < 10_000) return helperSeen.up;
+  const up = fetch(`${HELPER}/api/status`, { headers: { 'X-PixelPrint-Request': '1' }, signal: AbortSignal.timeout(3000) })
+    .then((r) => r.ok)
+    .catch(() => false);
+  helperSeen = { at: Date.now(), up };
+  return up;
+}
+
+/**
  * The open workbook's name, from Tableau Desktop through the helper (the Extensions API has no
  * workbook name). undefined when the helper isn't running or Tableau doesn't answer in time.
  */
