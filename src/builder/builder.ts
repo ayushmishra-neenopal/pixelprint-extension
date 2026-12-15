@@ -555,12 +555,11 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   };
 
   const drawPalette = () => {
-    // the dashboard twice at the top: rebuilt from its sheets ("Dashboard layout", every sheet an ordinary
-    // block), and Tableau's own picture of it ("Dashboard picture", Desktop only); then its worksheets
+    // the dashboard at the top, rebuilt from its sheets ("Dashboard layout", every sheet an ordinary block); then its
+    // worksheets. (A "Dashboard picture" block in an older report still shows and exports where it can.)
     const layoutZones = host.dashboardZones?.()?.zones.filter((z) => host.sheets().includes(z.sheet)) ?? [];
     const items: Array<{ key: string; title: string; kind: PaletteKind }> = [
       ...(layoutZones.length ? [{ key: LAYOUT_KEY, title: 'Dashboard layout', kind: 'layout' as const }] : []),
-      { key: 'dashboard', title: 'Dashboard picture', kind: 'dashboard' as const },
       ...host.sheets().map((s) => ({ key: s, title: host.titleOf(s), kind: 'sheet' as const })),
     ];
     cardsEl.replaceChildren(

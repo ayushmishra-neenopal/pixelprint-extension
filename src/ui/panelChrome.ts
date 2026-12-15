@@ -24,7 +24,7 @@ export function lastFormat(): ReportFormat {
   }
 }
 
-function rememberFormat(f: ReportFormat): void {
+export function rememberFormat(f: ReportFormat): void {
   try {
     localStorage.setItem(LAST_KEY, f);
   } catch {

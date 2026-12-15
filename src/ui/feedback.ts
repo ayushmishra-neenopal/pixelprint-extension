@@ -9,7 +9,17 @@ import { icon, type IconName } from './icons';
 type Level = 'ok' | 'warn' | 'error' | 'info';
 const ICON: Record<Level, IconName> = { ok: 'check', warn: 'alert', error: 'alert', info: 'info' };
 
+/**
+ * The dashboard's Export button (PixelPrint collapsed to one button): its zone is too small for toasts and the
+ * progress strip, so while it is set, messages and progress go to it instead.
+ */
+let relay: { toast(level: Level, title: string, detail: string): void; progress(text: string | undefined): void } | undefined;
+export function relayFeedback(to: typeof relay): void {
+  relay = to;
+}
+
 export function toast(level: Level, title: string, detail = ''): void {
+  if (relay) return relay.toast(level, title, detail);
   const host = document.getElementById('toasts');
   if (!host) return;
   const el = document.createElement('div');
@@ -30,6 +40,11 @@ export interface Progress {
 }
 
 export function startProgress(first: string): Progress {
+  if (relay) {
+    const to = relay;
+    to.progress(first);
+    return { step: (t) => to.progress(t), done: () => to.progress(undefined) };
+  }
   const box = document.getElementById('progress');
   const text = document.getElementById('progress-text');
   const elapsed = document.getElementById('progress-elapsed');

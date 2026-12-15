@@ -36,7 +36,7 @@ import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
 import { isPlainTable } from './charts/plainTable';
 import { captureSheet, forgetImages, helperRunning, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage, pixelprintZones } from './tableau/cleanDashboard';
-import { duplicateReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
+import { duplicateReport, getReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
 import { pageLayout, sheetChartRoom } from './report/page';
 import { applyBrand } from './ui/brand';
 import { friendlyError, startProgress, toast } from './ui/feedback';
@@ -53,7 +53,7 @@ import { describeTableauVisual } from './charts/tableauVisual';
 import { FORMATS, setupExportMenu, setupSizeModes, type ReportFormat } from './ui/panelChrome';
 import { setupGuide } from './ui/guide';
 import { canSchedule, SCHEDULE_ONLY_PUBLISHED, setTableauContext, tableauContext } from './app/where';
-import { addRecentFile, openWindowScreen, reopenEntry, showEntry, signOutInZone, type FrameControl, type WindowScreen } from './app/entry';
+import { addRecentFile, openWindowScreen, reopenEntry, showEntry, signOutInZone, type ExportButtonControl, type FrameControl, type WindowScreen, type ZoneMode } from './app/entry';
 
 const PREVIEW_ROWS = 200; // enough to see 5b colours on chart sheets whose first rows are another mark layer; the box scrolls
 const CHART_PREVIEW_ROWS = 5000; // 5c: rows read for a sheet's chart preview (exports read every row)
@@ -91,6 +91,10 @@ const thumbs = new Map<string, string | null>();
 let thumbsLoading = false;
 /** The report builder, while a report is open (it replaces the panel's sheet list). */
 let builder: Builder | undefined;
+/** The dashboard's Export button: the saved report it exports, laid out as saved (no builder in the zone). */
+let headless: ReportLayout | undefined;
+/** The report being exported: the builder's pages, else the Export button's saved report. */
+const activeLayout = (): ReportLayout | undefined => builder?.layout() ?? headless;
 /** Each sheet's rows as last read (the builder draws its blocks from them). */
 const rawPreviews = new Map<string, SheetData>();
 /** The dashboard's inventory, kept until the dashboard changes (filters, parameters, Refresh). */
@@ -397,7 +401,7 @@ async function start(): Promise<void> {
     (document.activeElement as HTMLElement | null)?.focus?.();
   } else {
     // the toolbar: each action opens the window at its screen; recent files below
-    showEntry({ mode: 'zone', dashboard: dashboard.name, onOpenPanel: () => undefined, onOpenWindow: (s) => void openWindow(s), frame: dashboardFrame(dashboard) });
+    showEntry({ mode: 'zone', dashboard: dashboard.name, onOpenPanel: () => undefined, onOpenWindow: (s) => void openWindow(s), frame: dashboardFrame(dashboard), exportButton: exportButtonControl() });
     booted();
   }
   const homeButton = document.getElementById('home') as HTMLButtonElement;
@@ -882,6 +886,109 @@ function setBusy(on: boolean): void {
 }
 
 /** Every format in the Export menu: read the ticked sheets + current filters/parameters, check, build, download. */
+// ---------------------------------------------------------------- the dashboard's Export button
+// PixelPrint collapsed to one Export button on the dashboard, exporting one saved report (the dashboard's author picks
+// it). Both live in the extension's workbook settings, so everyone who opens the dashboard gets the button; a viewer's
+// own choice (expand, collapse) is kept in their browser, as Tableau lets only authors change the workbook.
+const EXPORT_REPORT_KEY = 'pixelprint.exportReport';
+const ZONE_MODE_KEY = 'pixelprint.zoneMode';
+
+function readSetting(key: string): string | undefined {
+  try {
+    return tableau.extensions.settings.get(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Into the workbook (kept once the workbook is saved or published); false where Tableau doesn't allow it (viewing). */
+async function writeSetting(key: string, value: string | undefined): Promise<boolean> {
+  try {
+    const s = tableau.extensions.settings;
+    if (value === undefined) s.erase(key);
+    else s.set(key, value);
+    await s.saveAsync();
+    return true;
+  } catch (err) {
+    log(`"${key}" not kept in the workbook: ${errorText(err)}`, 'warn');
+    return false;
+  }
+}
+
+function zoneModeLocal(): ZoneMode | undefined {
+  try {
+    const v = localStorage.getItem(`${ZONE_MODE_KEY}|${dashboard?.name ?? ''}`);
+    return v === 'button' || v === 'full' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function exportButtonControl(): ExportButtonControl {
+  const ref = (): { id: string; name: string } | undefined => {
+    try {
+      const v = JSON.parse(readSetting(EXPORT_REPORT_KEY) ?? 'null') as { id?: unknown; name?: unknown } | null;
+      return v && typeof v.id === 'string' && typeof v.name === 'string' ? { id: v.id, name: v.name } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    report: ref,
+    canChoose: () => isAuthoring(),
+    async choices() {
+      const { reports } = await listReports();
+      return reports
+        .filter((r) => !r.dashboard || r.dashboard === dashboard?.name)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((r) => ({ id: r.id, name: r.name }));
+    },
+    async choose(report) {
+      if (!(await writeSetting(EXPORT_REPORT_KEY, JSON.stringify(report)))) throw new Error("Tableau didn't let PixelPrint change this workbook. Open the dashboard for editing (Tableau Desktop, or Edit on Tableau Cloud).");
+      log(`Export button: exports "${report.name}"`, 'ok');
+    },
+    mode: () => zoneModeLocal() ?? (readSetting(ZONE_MODE_KEY) === 'button' ? 'button' : 'full'),
+    async setMode(mode) {
+      try {
+        localStorage.setItem(`${ZONE_MODE_KEY}|${dashboard?.name ?? ''}`, mode);
+      } catch {
+        // the workbook's setting only
+      }
+      if (isAuthoring()) await writeSetting(ZONE_MODE_KEY, mode);
+    },
+    run: (format) => exportChosenReport(format),
+  };
+}
+
+/**
+ * The Export button: the chosen saved report, exported as the builder would (its pages, options and filters), with
+ * the dashboard's filters as they are now. Messages go to the button (relayFeedback, set by the zone).
+ */
+async function exportChosenReport(format: ReportFormat): Promise<void> {
+  if (!dashboard) throw new Error('Not connected to Tableau.');
+  const ref = exportButtonControl().report();
+  if (!ref) throw new Error('No report is chosen for this button. Open PixelPrint to choose one.');
+  let report: SavedReport;
+  try {
+    report = await getReport(ref.id);
+  } catch {
+    throw new Error(`The report "${ref.name}" isn't saved in this workbook any more. Open PixelPrint to choose another.`);
+  }
+  const layout = cleanLayout(report.layout) ?? autoLayout(report.sheets, report.dashboardPicture, defaultShow);
+  currentReport = { ...report, layout };
+  reportName = report.name;
+  (document.getElementById('page-size') as HTMLSelectElement).value = report.pageSize;
+  (document.getElementById('orientation') as HTMLSelectElement).value = report.orientation;
+  headless = layout;
+  try {
+    await exportReport(format);
+  } finally {
+    headless = undefined;
+    currentReport = undefined;
+    reportName = undefined;
+  }
+}
+
 /**
  * PixelPrint's own area on the dashboard. Tableau moves and resizes only floating objects
  * (Tableau 2021.4+); a tiled one is sized by the dashboard's layout, so there minimize only
@@ -890,6 +997,7 @@ function setBusy(on: boolean): void {
 function dashboardFrame(dashboard: Dashboard): FrameControl {
   const SIZES = { S: [420, 320], M: [640, 480], L: [900, 640] } as const;
   const MINI = [420, 56] as const;
+  const BUTTON = [264, 52] as const; // the Export button, its format menu and the way back
   const RESTORE_KEY = 'pixelprint.restoreSize';
   const self = () => {
     try {
@@ -909,29 +1017,35 @@ function dashboardFrame(dashboard: Dashboard): FrameControl {
       toast('warn', "Couldn't resize PixelPrint", 'This Tableau version may not let extensions resize themselves.');
     }
   };
-  return {
-    floating: () => self()?.isFloating === true,
-    async minimize(on) {
-      const me = self();
-      if (!me?.isFloating) return;
-      if (on) {
+  /** Shrink to `small` (keeping the size to come back to), or back to that size (Medium if none was kept). */
+  const collapse = async (on: boolean, small: readonly [number, number]) => {
+    const me = self();
+    if (!me?.isFloating) return;
+    if (on) {
+      // the size to come back to: not a collapsed one (minimized bar or Export button)
+      if (me.size.height > 120) {
         try {
           localStorage.setItem(RESTORE_KEY, JSON.stringify([me.size.width, me.size.height]));
         } catch {
           // restores to Medium instead
         }
-        await place(...MINI);
-      } else {
-        let size: [number, number] = [SIZES.M[0], SIZES.M[1]];
-        try {
-          const kept = JSON.parse(localStorage.getItem(RESTORE_KEY) ?? 'null') as [number, number] | null;
-          if (kept && kept[1] > MINI[1]) size = kept;
-        } catch {
-          // Medium
-        }
-        await place(...size);
       }
-    },
+      await place(...small);
+    } else {
+      let size: [number, number] = [SIZES.M[0], SIZES.M[1]];
+      try {
+        const kept = JSON.parse(localStorage.getItem(RESTORE_KEY) ?? 'null') as [number, number] | null;
+        if (kept && kept[1] > 120) size = kept;
+      } catch {
+        // Medium
+      }
+      await place(...size);
+    }
+  };
+  return {
+    floating: () => self()?.isFloating === true,
+    minimize: (on) => collapse(on, MINI),
+    exportButton: (on) => collapse(on, BUTTON),
     resize: (size) => place(SIZES[size][0], SIZES[size][1]),
   };
 }
@@ -1516,7 +1630,7 @@ async function explainBlock(block: LayoutBlock): Promise<string> {
 function reportNow(format?: FileFormat): ReportSetup | undefined {
   if (!currentReport || !dashboard) return undefined;
   // with the builder, the report's visuals are its blocks: all of them, even one this dashboard no longer has
-  const placed = builder ? contentsOf(builder.layout()) : undefined;
+  const placed = activeLayout() ? contentsOf(activeLayout()!) : undefined;
   return {
     ...currentReport,
     pageSize: (document.getElementById('page-size') as HTMLSelectElement).value as PageSize,
@@ -1524,7 +1638,7 @@ function reportNow(format?: FileFormat): ReportSetup | undefined {
     sheets: placed?.sheets ?? dashboard.worksheets.filter((w) => includeInReport.get(w.name)).map((w) => w.name),
     dashboardPicture: placed?.dashboardPicture ?? dashboardPicture,
     formats: format ? [...new Set([...(currentReport.formats ?? []), format])] : currentReport.formats,
-    ...(builder ? { layout: builder.layout() } : {}),
+    ...(activeLayout() ? { layout: activeLayout() } : {}),
   };
 }
 
@@ -1535,6 +1649,8 @@ function keptIn(): { reportId?: string; reportName?: string } {
 }
 
 async function keepWithReport(format: ReportFormat, file: { data: BlobPart; name: string } | undefined): Promise<void> {
+  // the dashboard's Export button leaves the saved report as it is (a viewer can't change the workbook anyway)
+  if (headless && !builder) return;
   const report = reportNow(format);
   const label = FORMATS[format].label;
   if (!report?.id || !file) {
@@ -1585,7 +1701,7 @@ async function exportReport(format: ReportFormat): Promise<void> {
   const label = FORMATS[format].label;
   // the builder: its visuals in reading order (page by page, top to bottom, left to right), each
   // shown as chosen; else the panel's ticked sheets. (Step 2: the exports follow the page layout.)
-  const placed = builder ? readingOrder(builder.layout()).map((p) => p.block) : undefined;
+  const placed = activeLayout() ? readingOrder(activeLayout()!).map((p) => p.block) : undefined;
   const sheets = placed
     ? placed.flatMap((b) => (b.source.kind === 'sheet' ? dashboard!.worksheets.filter((w) => w.name === (b.source as { sheet: string }).sheet).slice(0, 1) : []))
     : orderedWorksheets().filter((s) => includeInReport.get(s.name));
@@ -1623,8 +1739,8 @@ async function exportReport(format: ReportFormat): Promise<void> {
     // Re-read filters/parameters at export time so the report states exactly what it contains.
     const [filters, params] = await Promise.all([readFilters(dashboard), readParameters(dashboard)]);
     // the report builder: every format but CSV puts each visual where it is on its page
-    if (builder && format !== 'csv') {
-      const layout = builder.layout();
+    const layout = activeLayout();
+    if (layout && format !== 'csv') {
       const ctx = buildContext(filters, params.values, tableau.extensions.environment.tableauVersion);
       const plan = planPlaced(layout, pdfOptions(), await readPlaced(layout, progress), ctx);
       const rows = plan.pages.reduce((n, p) => n + p.items.reduce((m, it) => m + (it.kind === 'table' && !it.continued ? (it.grid?.count ?? 0) : 0), 0), 0);
@@ -1853,7 +1969,7 @@ async function drawCharts(data: SheetData[], ctx: ReportContext, options: PdfOpt
 
 function buildContext(filters: AppliedFilter[], params: ParameterValue[], tableauVersion: string): ReportContext {
   // a report open in the builder has its own title, cover, contents, footer and watermark
-  const o = builder ? currentReport?.options : undefined;
+  const o = activeLayout() ? currentReport?.options : undefined;
   const own = (v: string | undefined) => (v !== undefined ? v.trim() : undefined);
   return {
     dashboard: dashboard!.name,
@@ -1877,7 +1993,7 @@ function buildContext(filters: AppliedFilter[], params: ParameterValue[], tablea
     blockBorders: o?.blockBorders ?? false,
     generatedAt: new Date(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    filters: [...(template ? templateFilters(template, filters) : filters), ...(builder ? builderFilters() : [])],
+    filters: [...(template ? templateFilters(template, filters) : filters), ...(activeLayout() ? builderFilters() : [])],
     parameters: template ? templateParameters(template, params) : params,
     tableauVersion,
   };
@@ -1886,7 +2002,7 @@ function buildContext(filters: AppliedFilter[], params: ParameterValue[], tablea
 /** The builder's filters as the report lists them, on the sheets they narrow. */
 function builderFilters(): AppliedFilter[] {
   const out = new Map<string, AppliedFilter>();
-  for (const { block } of builder ? readingOrder(builder.layout()) : []) {
+  for (const { block } of activeLayout() ? readingOrder(activeLayout()!) : []) {
     if (block.source.kind !== 'sheet') continue;
     const sheet = block.source.sheet;
     const raw = rawPreviews.get(sheet);

@@ -8,6 +8,8 @@ import './entry.css';
 import { esc, logo, svg, type IconName } from './kit';
 import { renderSaved, renderScheduleUnavailable, renderSchedules, type ScreenContext } from './screens';
 import { canSchedule, SCHEDULE_ONLY_PUBLISHED, SCHEDULE_ONLY_PUBLISHED_SHORT } from './where';
+import { relayFeedback } from '../ui/feedback';
+import { FORMATS, lastFormat, rememberFormat, type ReportFormat } from '../ui/panelChrome';
 import { fetchFile, listReports, ORIENTATIONS, StoreOffline, PAGE_SIZES, sameName, type Orientation, type PageSize, type ReportSetup, type SavedReport } from './store';
 
 const KEY = 'pixelprint.signedIn'; // this browser session only (UI convenience)
@@ -22,7 +24,28 @@ export type QuickFormat = 'pdf' | 'pptx' | 'xlsx' | 'docx' | 'csv';
 export interface FrameControl {
   floating(): boolean;
   minimize(on: boolean): Promise<void>;
+  /** PixelPrint collapsed to the Export button (floating: the zone shrinks to it), or back */
+  exportButton(on: boolean): Promise<void>;
   resize(size: 'S' | 'M' | 'L'): Promise<void>;
+}
+
+/** The zone as the full toolbar, or collapsed to the dashboard's Export button. */
+export type ZoneMode = 'full' | 'button';
+
+/** The dashboard's Export button: one saved report, exported in a click (main.ts keeps both in the workbook). */
+export interface ExportButtonControl {
+  /** the saved report the button exports */
+  report(): { id: string; name: string } | undefined;
+  /** whether this person can choose it (the workbook open for editing) */
+  canChoose(): boolean;
+  /** the saved reports of this dashboard, to choose from */
+  choices(): Promise<Array<{ id: string; name: string }>>;
+  /** keep the choice in the workbook; throws why not */
+  choose(report: { id: string; name: string }): Promise<void>;
+  mode(): ZoneMode;
+  setMode(mode: ZoneMode): Promise<void>;
+  /** export the chosen report; throws why not (messages while it runs come through relayFeedback) */
+  run(format: ReportFormat): Promise<void>;
 }
 
 export interface EntryOptions {
@@ -50,6 +73,8 @@ export interface EntryOptions {
   onOpenWindow?(screen: WindowScreen): void;
   /** zone: PixelPrint's own area on the dashboard (minimize, resize when floating) */
   frame?: FrameControl;
+  /** zone: collapse PixelPrint to the dashboard's Export button */
+  exportButton?: ExportButtonControl;
   /** window: the screen the window was opened for */
   screen?: WindowScreen;
   /** window: sign out (closes the window; the zone shows the landing page again) */
@@ -77,6 +102,9 @@ export function showEntry(opts: EntryOptions): void {
     }
     return;
   }
+  // collapsed to the Export button: that alone, for everyone (no sign-in to export the dashboard's report)
+  document.documentElement.classList.remove('pe-xb-on');
+  if (opts.exportButton?.mode() === 'button' && opts.exportButton.report()) return renderExportButton();
   const email = signedIn();
   if (email) renderToolbar(email);
   else renderLanding();
@@ -363,6 +391,10 @@ function renderToolbar(email: string): void {
             <button type="button" role="menuitem" data-size="L">Large <small>900 × 640</small></button>
           </div>
         </span>
+        ${options.exportButton ? `<span class="pe-size pe-xset">
+          <button type="button" class="pe-icon-btn" data-xb-menu title="Export button" aria-label="Collapse to an Export button" aria-haspopup="dialog" aria-expanded="false">${svg('pill')}</button>
+          <div class="pe-size-menu pe-xb-setup" role="dialog" aria-label="Export button" hidden></div>
+        </span>` : ''}
         <button type="button" class="pe-icon-btn" data-minimize title="${minimized ? 'Restore' : 'Minimize'}" aria-label="${minimized ? 'Restore' : 'Minimize'}">${svg(minimized ? 'restore' : 'minimize')}</button>
         <span class="avatar">${esc(name[0] ?? '?')}</span><span class="who">${esc(name)}</span>
         <button type="button" class="pe-icon-btn" id="pe-signout" title="Sign out" aria-label="Sign out">${svg('logout')}</button>
@@ -412,6 +444,181 @@ function renderToolbar(email: string): void {
   );
   document.addEventListener('click', () => setOpen(false));
   document.addEventListener('keydown', (e) => e.key === 'Escape' && setOpen(false));
+  if (options.exportButton) wireExportSetup(options.exportButton);
+}
+
+// ---------- the dashboard's Export button ----------
+
+/**
+ * The toolbar's "Export button" menu: which saved report the button exports (the dashboard's author chooses), then
+ * collapse PixelPrint to the button.
+ */
+function wireExportSetup(x: ExportButtonControl): void {
+  const btn = root!.querySelector<HTMLButtonElement>('[data-xb-menu]');
+  const box = root!.querySelector<HTMLElement>('.pe-xb-setup');
+  if (!btn || !box) return;
+  const close = () => {
+    box.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+  };
+  const fill = async () => {
+    const chosen = x.report();
+    const can = x.canChoose();
+    box.innerHTML = `<p class="pe-size-note">Collapse PixelPrint into one <b>Export</b> button on this dashboard. Everyone who opens it can export this report in a click.</p><p class="pe-xb-loading">Reading the saved reports…</p>`;
+    let list: Array<{ id: string; name: string }> = [];
+    let problem = '';
+    try {
+      list = await x.choices();
+    } catch (err) {
+      problem = err instanceof Error ? err.message : String(err);
+    }
+    if (box.hidden) return;
+    const known = chosen && list.some((r) => r.id === chosen.id);
+    box.innerHTML = `
+      <p class="pe-size-note">Collapse PixelPrint into one <b>Export</b> button on this dashboard. Everyone who opens it can export this report in a click.</p>
+      ${
+        list.length
+          ? `<label class="pe-xb-field"><span>The button exports</span><select data-xb-report${can ? '' : ' disabled'}>
+              ${known ? '' : '<option value="">Choose a saved report…</option>'}
+              ${list.map((r) => `<option value="${esc(r.id)}"${chosen?.id === r.id ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}
+            </select></label>`
+          : `<p class="pe-xb-empty">${problem ? esc(problem) : 'No saved reports for this dashboard yet. Create a report and save it first.'}</p>`
+      }
+      ${can ? '' : `<p class="pe-xb-empty">${chosen ? `It exports “${esc(chosen.name)}”. ` : ''}Only the dashboard's author can choose the report (open it for editing).</p>`}
+      <p class="pe-xb-err" role="alert" hidden></p>
+      <button type="button" class="pe-xb-go" data-xb-go${known || (chosen && !can) ? '' : ' disabled'}>${svg('pill')} Collapse to the Export button</button>`;
+    const sel = box.querySelector<HTMLSelectElement>('[data-xb-report]');
+    const go = box.querySelector<HTMLButtonElement>('[data-xb-go]')!;
+    const err = box.querySelector<HTMLElement>('.pe-xb-err')!;
+    const say = (text: string) => {
+      err.textContent = text;
+      err.hidden = !text;
+    };
+    sel?.addEventListener('change', async () => {
+      const pick = list.find((r) => r.id === sel.value);
+      if (!pick) return;
+      sel.disabled = go.disabled = true;
+      say('');
+      try {
+        await x.choose(pick);
+        sel.querySelector('option[value=""]')?.remove();
+        go.disabled = false;
+      } catch (e) {
+        say(e instanceof Error ? e.message : String(e));
+      } finally {
+        sel.disabled = false;
+      }
+    });
+    go.addEventListener('click', async () => {
+      if (!x.report()) return say('Choose the report the button exports first.');
+      close();
+      await x.setMode('button');
+      await options.frame?.exportButton(true);
+      renderExportButton();
+    });
+  };
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = box.hidden;
+    box.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open) void fill();
+  });
+  box.addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('click', close);
+  document.addEventListener('keydown', (e) => e.key === 'Escape' && close());
+}
+
+/**
+ * PixelPrint as one Export button: export the chosen saved report in the last used format; the arrow swaps the row for
+ * the formats (the zone is too small for a menu under it); the last button opens PixelPrint again. While it exports,
+ * the button says what it is doing; then whether it worked (hover for the detail).
+ */
+function renderExportButton(): void {
+  const x = options.exportButton!;
+  const report = x.report();
+  let format: ReportFormat = lastFormat();
+  let running = false;
+  document.documentElement.classList.add('pe-xb-on'); // only the button shows: not the panel under it
+  root!.innerHTML = `
+    <div class="pe-xb" role="group" aria-label="Export ${esc(report?.name ?? 'the report')}">
+      <div class="pe-xb-row" data-row="main">
+        <button type="button" class="pe-xb-main" data-xb-export>${svg('download')}<span></span></button>
+        <button type="button" class="pe-xb-more" data-xb-more title="Choose the format" aria-label="Choose the format" aria-expanded="false">${svg('chevron')}</button>
+        <button type="button" class="pe-xb-open" data-xb-open title="Open PixelPrint" aria-label="Open PixelPrint">${svg('resize')}</button>
+      </div>
+      <div class="pe-xb-row pe-xb-formats" data-row="formats" role="menu" aria-label="Format" hidden>
+        ${(Object.keys(FORMATS) as ReportFormat[]).map((f) => `<button type="button" role="menuitem" data-f="${f}" title="${esc(FORMATS[f].name)}">${esc(FORMATS[f].label === 'PowerPoint' ? 'PPT' : FORMATS[f].label)}</button>`).join('')}
+        <button type="button" class="pe-xb-x" data-xb-back title="Back" aria-label="Back">${svg('x')}</button>
+      </div>
+    </div>`;
+  const main = root!.querySelector<HTMLButtonElement>('[data-xb-export]')!;
+  const label = main.querySelector('span')!;
+  const rows = { main: root!.querySelector<HTMLElement>('[data-row="main"]')!, formats: root!.querySelector<HTMLElement>('[data-row="formats"]')! };
+  const more = root!.querySelector<HTMLButtonElement>('[data-xb-more]')!;
+  let reset = 0;
+  const show = (text: string, state: '' | 'busy' | 'ok' | 'error' = '', tip = '') => {
+    window.clearTimeout(reset);
+    label.textContent = text;
+    main.dataset.state = state;
+    main.title = tip || (report ? `Export “${report.name}” as ${FORMATS[format].label}` : 'No report chosen');
+  };
+  const idle = () => show(FORMATS[format].button);
+  idle();
+  const formats = (open: boolean) => {
+    rows.main.hidden = open;
+    rows.formats.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+    (open ? rows.formats.querySelector<HTMLButtonElement>(`[data-f="${format}"]`) : more)?.focus();
+  };
+  const go = async () => {
+    if (running) return;
+    running = true;
+    main.disabled = more.disabled = true;
+    show('Exporting…', 'busy');
+    let failed = '';
+    let done = '';
+    relayFeedback({
+      toast: (level, title, detail) => {
+        if (level === 'error') failed = [title, detail].filter(Boolean).join(': ');
+        else if (level === 'ok') done = [title, detail].filter(Boolean).join('. ');
+      },
+      progress: (text) => text && show(text.length > 28 ? `${text.slice(0, 26)}…` : text, 'busy', text),
+    });
+    try {
+      await x.run(format);
+    } catch (e) {
+      failed = e instanceof Error ? e.message : String(e);
+    } finally {
+      relayFeedback(undefined);
+      running = false;
+      main.disabled = more.disabled = false;
+    }
+    if (failed) show('Export failed', 'error', failed);
+    else show('Downloaded', 'ok', done || 'Look in your downloads.');
+    reset = window.setTimeout(idle, failed ? 12000 : 4000);
+  };
+  main.addEventListener('click', () => void go());
+  more.addEventListener('click', () => formats(true));
+  root!.querySelector('[data-xb-back]')!.addEventListener('click', () => formats(false));
+  rows.formats.querySelectorAll<HTMLButtonElement>('[data-f]').forEach((b) =>
+    b.addEventListener('click', () => {
+      format = b.dataset.f as ReportFormat;
+      rememberFormat(format);
+      formats(false);
+      idle();
+      void go();
+    }),
+  );
+  rows.formats.addEventListener('keydown', (e) => e.key === 'Escape' && formats(false));
+  root!.querySelector('[data-xb-open]')!.addEventListener('click', async () => {
+    await x.setMode('full');
+    await options.frame?.exportButton(false);
+    document.documentElement.classList.remove('pe-xb-on');
+    const email = signedIn();
+    if (email) renderToolbar(email);
+    else renderLanding();
+  });
 }
 
 // ---------- minimized state (kept for this browser) ----------
