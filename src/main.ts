@@ -887,11 +887,12 @@ function setBusy(on: boolean): void {
 
 /** Every format in the Export menu: read the ticked sheets + current filters/parameters, check, build, download. */
 // ---------------------------------------------------------------- the dashboard's Export button
-// PixelPrint collapsed to one Export button on the dashboard, exporting one saved report (the dashboard's author picks
-// it). Both live in the extension's workbook settings, so everyone who opens the dashboard gets the button; a viewer's
+// PixelPrint collapsed to one Export button on the dashboard, exporting one of up to three saved reports (the dashboard's author picks
+// them). Both live in the extension's workbook settings, so everyone who opens the dashboard gets the button; a viewer's
 // own choice (expand, collapse) is kept in their browser, as Tableau lets only authors change the workbook.
 const EXPORT_REPORT_KEY = 'pixelprint.exportReport';
 const ZONE_MODE_KEY = 'pixelprint.zoneMode';
+const EXPORT_MAX = 3; // reports the Export button offers
 
 function readSetting(key: string): string | undefined {
   try {
@@ -924,17 +925,21 @@ function zoneModeLocal(): ZoneMode | undefined {
   }
 }
 
+/** The saved reports the Export button offers (up to EXPORT_MAX, the first is its default): a list, or one report as kept before. */
+function exportReports(): Array<{ id: string; name: string }> {
+  try {
+    const v = JSON.parse(readSetting(EXPORT_REPORT_KEY) ?? 'null') as unknown;
+    const ok = (r: unknown): r is { id: string; name: string } => !!r && typeof (r as { id?: unknown }).id === 'string' && typeof (r as { name?: unknown }).name === 'string';
+    return (Array.isArray(v) ? v : [v]).filter(ok).slice(0, EXPORT_MAX).map((r) => ({ id: r.id, name: r.name }));
+  } catch {
+    return [];
+  }
+}
+
 function exportButtonControl(): ExportButtonControl {
-  const ref = (): { id: string; name: string } | undefined => {
-    try {
-      const v = JSON.parse(readSetting(EXPORT_REPORT_KEY) ?? 'null') as { id?: unknown; name?: unknown } | null;
-      return v && typeof v.id === 'string' && typeof v.name === 'string' ? { id: v.id, name: v.name } : undefined;
-    } catch {
-      return undefined;
-    }
-  };
   return {
-    report: ref,
+    reports: exportReports,
+    max: EXPORT_MAX,
     canChoose: () => isAuthoring(),
     async choices() {
       const { reports } = await listReports();
@@ -943,9 +948,10 @@ function exportButtonControl(): ExportButtonControl {
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((r) => ({ id: r.id, name: r.name }));
     },
-    async choose(report) {
-      if (!(await writeSetting(EXPORT_REPORT_KEY, JSON.stringify(report)))) throw new Error("Tableau didn't let PixelPrint change this workbook. Open the dashboard for editing (Tableau Desktop, or Edit on Tableau Cloud).");
-      log(`Export button: exports "${report.name}"`, 'ok');
+    async choose(reports) {
+      const list = reports.slice(0, EXPORT_MAX);
+      if (!(await writeSetting(EXPORT_REPORT_KEY, list.length ? JSON.stringify(list) : undefined))) throw new Error("Tableau didn't let PixelPrint change this workbook. Open the dashboard for editing (Tableau Desktop, or Edit on Tableau Cloud).");
+      log(`Export button: offers ${list.map((r) => `"${r.name}"`).join(', ') || 'no report'}`, 'ok');
     },
     mode: () => zoneModeLocal() ?? (readSetting(ZONE_MODE_KEY) === 'button' ? 'button' : 'full'),
     async setMode(mode) {
@@ -956,7 +962,7 @@ function exportButtonControl(): ExportButtonControl {
       }
       if (isAuthoring()) await writeSetting(ZONE_MODE_KEY, mode);
     },
-    run: (format) => exportChosenReport(format),
+    run: (format, id) => exportChosenReport(format, id),
   };
 }
 
@@ -964,10 +970,10 @@ function exportButtonControl(): ExportButtonControl {
  * The Export button: the chosen saved report, exported as the builder would (its pages, options and filters), with
  * the dashboard's filters as they are now. Messages go to the button (relayFeedback, set by the zone).
  */
-async function exportChosenReport(format: ReportFormat): Promise<void> {
+async function exportChosenReport(format: ReportFormat, id: string): Promise<void> {
   if (!dashboard) throw new Error('Not connected to Tableau.');
-  const ref = exportButtonControl().report();
-  if (!ref) throw new Error('No report is chosen for this button. Open PixelPrint to choose one.');
+  const ref = exportReports().find((r) => r.id === id);
+  if (!ref) throw new Error('This report is no longer offered by the button. Open PixelPrint to choose again.');
   let report: SavedReport;
   try {
     report = await getReport(ref.id);
@@ -998,6 +1004,7 @@ function dashboardFrame(dashboard: Dashboard): FrameControl {
   const SIZES = { S: [420, 320], M: [640, 480], L: [900, 640] } as const;
   const MINI = [420, 56] as const;
   const BUTTON = [252, 40] as const; // the Export button, its format menu and the way back
+  const BUTTON_PICK = [252, 74] as const; // ... with the list of reports above it
   const RESTORE_KEY = 'pixelprint.restoreSize';
   const self = () => {
     try {
@@ -1045,7 +1052,7 @@ function dashboardFrame(dashboard: Dashboard): FrameControl {
   return {
     floating: () => self()?.isFloating === true,
     minimize: (on) => collapse(on, MINI),
-    exportButton: (on) => collapse(on, BUTTON),
+    exportButton: (on, pick) => collapse(on, pick ? BUTTON_PICK : BUTTON),
     resize: (size) => place(SIZES[size][0], SIZES[size][1]),
   };
 }

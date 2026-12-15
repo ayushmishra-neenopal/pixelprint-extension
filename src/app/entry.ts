@@ -24,28 +24,30 @@ export type QuickFormat = 'pdf' | 'pptx' | 'xlsx' | 'docx' | 'csv';
 export interface FrameControl {
   floating(): boolean;
   minimize(on: boolean): Promise<void>;
-  /** PixelPrint collapsed to the Export button (floating: the zone shrinks to it), or back */
-  exportButton(on: boolean): Promise<void>;
+  /** PixelPrint collapsed to the Export button (floating: the zone shrinks to it; taller with the list of reports), or back */
+  exportButton(on: boolean, pick?: boolean): Promise<void>;
   resize(size: 'S' | 'M' | 'L'): Promise<void>;
 }
 
 /** The zone as the full toolbar, or collapsed to the dashboard's Export button. */
 export type ZoneMode = 'full' | 'button';
 
-/** The dashboard's Export button: one saved report, exported in a click (main.ts keeps both in the workbook). */
+/** The dashboard's Export button: up to `max` saved reports, one exported in a click (main.ts keeps them in the workbook). */
 export interface ExportButtonControl {
-  /** the saved report the button exports */
-  report(): { id: string; name: string } | undefined;
+  /** the saved reports the button offers, the first being its default */
+  reports(): Array<{ id: string; name: string }>;
+  /** how many it can offer */
+  max: number;
   /** whether this person can choose it (the workbook open for editing) */
   canChoose(): boolean;
   /** the saved reports of this dashboard, to choose from */
   choices(): Promise<Array<{ id: string; name: string }>>;
-  /** keep the choice in the workbook; throws why not */
-  choose(report: { id: string; name: string }): Promise<void>;
+  /** keep the choice in the workbook (in this order); throws why not */
+  choose(reports: Array<{ id: string; name: string }>): Promise<void>;
   mode(): ZoneMode;
   setMode(mode: ZoneMode): Promise<void>;
-  /** export the chosen report; throws why not (messages while it runs come through relayFeedback) */
-  run(format: ReportFormat): Promise<void>;
+  /** export one of them; throws why not (messages while it runs come through relayFeedback) */
+  run(format: ReportFormat, id: string): Promise<void>;
 }
 
 export interface EntryOptions {
@@ -104,7 +106,7 @@ export function showEntry(opts: EntryOptions): void {
   }
   // collapsed to the Export button: that alone, for everyone (no sign-in to export the dashboard's report)
   document.documentElement.classList.remove('pe-xb-on');
-  if (opts.exportButton?.mode() === 'button' && opts.exportButton.report()) return renderExportButton();
+  if (opts.exportButton?.mode() === 'button' && opts.exportButton.reports().length) return renderExportButton();
   const email = signedIn();
   if (email) renderToolbar(email);
   else renderLanding();
@@ -462,9 +464,10 @@ function wireExportSetup(x: ExportButtonControl): void {
     btn.setAttribute('aria-expanded', 'false');
   };
   const fill = async () => {
-    const chosen = x.report();
+    let chosen = x.reports();
     const can = x.canChoose();
-    box.innerHTML = `<p class="pe-size-note">Collapse PixelPrint into one <b>Export</b> button on this dashboard. Everyone who opens it can export this report in a click.</p><p class="pe-xb-loading">Reading the saved reports…</p>`;
+    const note = `<p class="pe-size-note">Collapse PixelPrint into one <b>Export</b> button on this dashboard. Everyone who opens it can export ${x.max > 1 ? `one of these reports (up to ${x.max})` : 'this report'} in a click.</p>`;
+    box.innerHTML = `${note}<p class="pe-xb-loading">Reading the saved reports…</p>`;
     let list: Array<{ id: string; name: string }> = [];
     let problem = '';
     try {
@@ -473,47 +476,68 @@ function wireExportSetup(x: ExportButtonControl): void {
       problem = err instanceof Error ? err.message : String(err);
     }
     if (box.hidden) return;
-    const known = chosen && list.some((r) => r.id === chosen.id);
+    // the ones still saved, in the order chosen (the first is the button's default)
+    const live = () => chosen.filter((c) => list.some((r) => r.id === c.id));
     box.innerHTML = `
-      <p class="pe-size-note">Collapse PixelPrint into one <b>Export</b> button on this dashboard. Everyone who opens it can export this report in a click.</p>
+      ${note}
       ${
         list.length
-          ? `<label class="pe-xb-field"><span>The button exports</span><select data-xb-report${can ? '' : ' disabled'}>
-              ${known ? '' : '<option value="">Choose a saved report…</option>'}
-              ${list.map((r) => `<option value="${esc(r.id)}"${chosen?.id === r.id ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}
-            </select></label>`
+          ? `<fieldset class="pe-xb-field pe-xb-picks"${can ? '' : ' disabled'}><legend>The button offers <small>tick up to ${x.max}; the first ticked is the default</small></legend>
+              <div class="pe-xb-list">${list.map((r) => `<label><input type="checkbox" value="${esc(r.id)}"><span>${esc(r.name)}</span><em class="pe-xb-def" hidden>default</em></label>`).join('')}</div>
+            </fieldset>`
           : `<p class="pe-xb-empty">${problem ? esc(problem) : 'No saved reports for this dashboard yet. Create a report and save it first.'}</p>`
       }
-      ${can ? '' : `<p class="pe-xb-empty">${chosen ? `It exports “${esc(chosen.name)}”. ` : ''}Only the dashboard's author can choose the report (open it for editing).</p>`}
+      ${can ? '' : `<p class="pe-xb-empty">${chosen.length ? `It offers ${chosen.map((c) => `“${esc(c.name)}”`).join(', ')}. ` : ''}Only the dashboard's author can choose the reports (open it for editing).</p>`}
       <p class="pe-xb-err" role="alert" hidden></p>
-      <button type="button" class="pe-xb-go" data-xb-go${known || (chosen && !can) ? '' : ' disabled'}>${svg('pill')} Collapse to the Export button</button>`;
-    const sel = box.querySelector<HTMLSelectElement>('[data-xb-report]');
+      <button type="button" class="pe-xb-go" data-xb-go>${svg('pill')} Collapse to the Export button</button>`;
+    const boxes = [...box.querySelectorAll<HTMLInputElement>('.pe-xb-list input')];
     const go = box.querySelector<HTMLButtonElement>('[data-xb-go]')!;
     const err = box.querySelector<HTMLElement>('.pe-xb-err')!;
     const say = (text: string) => {
       err.textContent = text;
       err.hidden = !text;
     };
-    sel?.addEventListener('change', async () => {
-      const pick = list.find((r) => r.id === sel.value);
-      if (!pick) return;
-      sel.disabled = go.disabled = true;
-      say('');
-      try {
-        await x.choose(pick);
-        sel.querySelector('option[value=""]')?.remove();
-        go.disabled = false;
-      } catch (e) {
-        say(e instanceof Error ? e.message : String(e));
-      } finally {
-        sel.disabled = false;
+    const sync = () => {
+      const on = live();
+      for (const b of boxes) {
+        const at = on.findIndex((c) => c.id === b.value);
+        b.checked = at >= 0;
+        b.disabled = !can || (at < 0 && on.length >= x.max);
+        b.closest('label')!.querySelector<HTMLElement>('.pe-xb-def')!.hidden = at !== 0;
       }
-    });
+      go.disabled = can ? !on.length : !chosen.length;
+    };
+    sync();
+    for (const b of boxes)
+      b.addEventListener('change', async () => {
+        const pick = list.find((r) => r.id === b.value);
+        if (!pick) return;
+        const next = b.checked ? [...live(), pick].slice(0, x.max) : live().filter((c) => c.id !== pick.id);
+        boxes.forEach((o) => (o.disabled = true));
+        go.disabled = true;
+        say('');
+        try {
+          await x.choose(next);
+          chosen = next;
+        } catch (e) {
+          say(e instanceof Error ? e.message : String(e));
+        }
+        sync();
+      });
     go.addEventListener('click', async () => {
-      if (!x.report()) return say('Choose the report the button exports first.');
+      // a report deleted since it was chosen leaves the list (the author's view of it is current)
+      if (can && live().length !== chosen.length) {
+        try {
+          await x.choose(live());
+          chosen = live();
+        } catch {
+          // kept as it was; the button reports a missing report when it's used
+        }
+      }
+      if (!x.reports().length) return say('Choose the report the button exports first.');
       close();
       await x.setMode('button');
-      await options.frame?.exportButton(true);
+      await options.frame?.exportButton(true, x.reports().length > 1);
       renderExportButton();
     });
   };
@@ -536,12 +560,19 @@ function wireExportSetup(x: ExportButtonControl): void {
  */
 function renderExportButton(): void {
   const x = options.exportButton!;
-  const report = x.report();
+  const reports = x.reports();
+  // the one this person picked last (kept in their browser), else the author's default
+  let report = reports.find((r) => r.id === pickedReport()) ?? reports[0];
   let format: ReportFormat = lastFormat();
   let running = false;
   document.documentElement.classList.add('pe-xb-on'); // only the button shows: not the panel under it
   root!.innerHTML = `
-    <div class="pe-xb" role="group" aria-label="Export ${esc(report?.name ?? 'the report')}">
+    <div class="pe-xb${reports.length > 1 ? ' pick' : ''}" role="group" aria-label="Export a report">
+      ${
+        reports.length > 1
+          ? `<select class="pe-xb-report" data-xb-report title="The report to export" aria-label="The report to export">${reports.map((r) => `<option value="${esc(r.id)}"${r.id === report?.id ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}</select>`
+          : ''
+      }
       <div class="pe-xb-row" data-row="main">
         <button type="button" class="pe-xb-main" data-xb-export>${svg('download')}<span></span></button>
         <button type="button" class="pe-xb-more" data-xb-more title="Choose the format" aria-label="Choose the format" aria-expanded="false">${svg('chevron')}</button>
@@ -575,6 +606,7 @@ function renderExportButton(): void {
     if (running) return;
     running = true;
     main.disabled = more.disabled = true;
+    if (sel) sel.disabled = true;
     show('Exporting…', 'busy');
     let failed = '';
     let done = '';
@@ -586,19 +618,27 @@ function renderExportButton(): void {
       progress: (text) => text && show(text.length > 28 ? `${text.slice(0, 26)}…` : text, 'busy', text),
     });
     try {
-      await x.run(format);
+      if (!report) throw new Error('No report is chosen for this button. Open PixelPrint to choose one.');
+      await x.run(format, report.id);
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);
     } finally {
       relayFeedback(undefined);
       running = false;
       main.disabled = more.disabled = false;
+      if (sel) sel.disabled = false;
     }
     if (failed) show('Export failed', 'error', failed);
     else show('Downloaded', 'ok', done || 'Look in your downloads.');
     reset = window.setTimeout(idle, failed ? 12000 : 4000);
   };
   main.addEventListener('click', () => void go());
+  const sel = root!.querySelector<HTMLSelectElement>('[data-xb-report]');
+  sel?.addEventListener('change', () => {
+    report = reports.find((r) => r.id === sel.value) ?? report;
+    if (report) pickReport(report.id);
+    if (!running) idle();
+  });
   more.addEventListener('click', () => formats(true));
   root!.querySelector('[data-xb-back]')!.addEventListener('click', () => formats(false));
   rows.formats.querySelectorAll<HTMLButtonElement>('[data-f]').forEach((b) =>
@@ -619,6 +659,23 @@ function renderExportButton(): void {
     if (email) renderToolbar(email);
     else renderLanding();
   });
+}
+
+/** The report this person last picked on the Export button (their browser, this dashboard). */
+const PICK_KEY = 'pixelprint.exportPick';
+function pickedReport(): string | null {
+  try {
+    return localStorage.getItem(`${PICK_KEY}|${options.dashboard ?? ''}`);
+  } catch {
+    return null;
+  }
+}
+function pickReport(id: string): void {
+  try {
+    localStorage.setItem(`${PICK_KEY}|${options.dashboard ?? ''}`, id);
+  } catch {
+    // the default next time
+  }
 }
 
 // ---------- minimized state (kept for this browser) ----------
