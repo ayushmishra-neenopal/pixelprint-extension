@@ -997,7 +997,7 @@ async function exportChosenReport(format: ReportFormat): Promise<void> {
 function dashboardFrame(dashboard: Dashboard): FrameControl {
   const SIZES = { S: [420, 320], M: [640, 480], L: [900, 640] } as const;
   const MINI = [420, 56] as const;
-  const BUTTON = [264, 52] as const; // the Export button, its format menu and the way back
+  const BUTTON = [252, 40] as const; // the Export button, its format menu and the way back
   const RESTORE_KEY = 'pixelprint.restoreSize';
   const self = () => {
     try {
