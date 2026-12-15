@@ -38,7 +38,7 @@ import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import { placeTreemapsDocx, treemapMarker, treemapsOf } from './officeTreemap';
 import type { ChartPicture } from '../charts/model';
 import { HeightRule, LineRuleType } from 'docx';
-import { fitCrossTable, fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
+import { FRAME, FRAME_PAD, fitCrossTable, fitHeader, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPage, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import type { PageGeometry } from '../builder/model';
 import { styleNumbers } from '../report/model';
@@ -261,6 +261,26 @@ async function buildDocxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets:
 /** Points kept free at the foot of a Word page (the 1 pt paragraphs around its layout table, rounding). */
 const PAGE_SLACK_PT = 4;
 
+/**
+ * "Borders around visuals" in Word: the visual in a one-cell table with a light border, `height` points tall
+ * (Word draws a table's border with square corners: it has no rounded ones), then a 1 pt paragraph (Word needs one
+ * after a table in a cell).
+ */
+function framedDocx(children: Array<Paragraph | Table>, width: number, height: number): Array<Paragraph | Table> {
+  const line = { style: BorderStyle.SINGLE, size: Math.round(FRAME.width * 8), color: FRAME.color.slice(1) };
+  const pad = FRAME_PAD * 20;
+  return [
+    new Table({
+      rows: [new TableRow({ height: { value: Math.max(240, Math.round((height - 2) * 20)), rule: HeightRule.ATLEAST }, cantSplit: true, children: [new TableCell({ width: { size: width, type: WidthType.DXA }, margins: { top: pad, bottom: pad, left: pad, right: pad }, children: [...children, new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, run: { size: 2 }, children: [] })] })] })],
+      columnWidths: [width],
+      width: { size: width, type: WidthType.DXA },
+      layout: TableLayoutType.FIXED,
+      borders: { top: line, bottom: line, left: line, right: line, insideHorizontal: line, insideVertical: line },
+    }),
+    new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, run: { size: 2 }, children: [] }),
+  ];
+}
+
 /** One page: bands of visuals that share vertical space, as rows of a 12-column borderless table. */
 function placedPageTable(ctx: ReportContext, pg: PlacedPage, g: PageGeometry, ink: string, images: ChartImages, failed: Set<ChartModel>): Table {
   const colW = (g.usable.width / 12) * 20; // twips
@@ -269,7 +289,14 @@ function placedPageTable(ctx: ReportContext, pg: PlacedPage, g: PageGeometry, in
   // each item's grid columns and its top / bottom (points); the page keeps a few points free at
   // its foot for the paragraphs Word puts around tables (else the last row moves to a page of its own)
   const foot = g.usable.y + g.usable.height - PAGE_SLACK_PT;
-  const items = pg.items.map((it0) => (it0.box.y + it0.box.height > foot ? { ...it0, box: { ...it0.box, height: Math.max(12, foot - it0.box.y) } } : it0)).map((it) => ({ it, c0: Math.max(0, toCol(it.box.x - 4)), c1: Math.min(12, toCol(it.box.x + it.box.width + 4)), top: it.box.y, bottom: it.box.y + it.box.height }));
+  const clip = (b: Box): Box => (b.y + b.height > foot ? { ...b, height: Math.max(12, foot - b.y) } : b);
+  // a visual with a border takes its border's room (its content is inside it)
+  const items = pg.items
+    .map((it0) => ({ ...it0, box: clip(it0.box), ...(it0.frame ? { frame: clip(it0.frame) } : {}) }))
+    .map((it) => {
+      const b = it.frame ?? it.box;
+      return { it, c0: Math.max(0, toCol(b.x - 4)), c1: Math.min(12, toCol(b.x + b.width + 4)), top: b.y, bottom: b.y + b.height };
+    });
   // bands: items whose vertical ranges overlap (transitively)
   const sorted = [...items].sort((a, b) => a.top - b.top);
   const bands: Array<typeof items> = [];
@@ -306,7 +333,8 @@ function placedPageTable(ctx: ReportContext, pg: PlacedPage, g: PageGeometry, in
       let y = top;
       for (const m of grp.members.sort((a, b) => a.top - b.top)) {
         if (m.top - y > 4) children.push(new Paragraph({ spacing: { before: Math.round((m.top - y) * 20), after: 0 }, children: [] }));
-        children.push(...placedChildren(ctx, m.it, width, ink, images, failed));
+        if (m.it.frame) children.push(...framedDocx(placedChildren(ctx, m.it, width - 2 * FRAME_PAD * 20 - 30, ink, images, failed), width, m.bottom - m.top));
+        else children.push(...placedChildren(ctx, m.it, width, ink, images, failed));
         y = m.bottom;
       }
       cells.push(new TableCell({ width: { size: Math.round(colW * span), type: WidthType.DXA }, columnSpan: span > 1 ? span : undefined, borders: { top: none, bottom: none, left: none, right: none }, margins: { left: 70, right: 70, top: 0, bottom: 0 }, children }));

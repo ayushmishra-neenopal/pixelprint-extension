@@ -1042,6 +1042,7 @@ function showBuilder(layout: ReportLayout): void {
       negativeRed: template?.negativeRed ?? false,
       zeroDash: template?.zeroDash ?? false,
       accountingTotals: template?.accountingTotals ?? false,
+      blockBorders: false,
       filters: [],
     }),
     setOptions: (options) => {
@@ -1833,6 +1834,7 @@ function buildContext(filters: AppliedFilter[], params: ParameterValue[], tablea
     theme: o?.theme ?? template?.theme ?? 'classic',
     zeroDash: o?.zeroDash ?? template?.zeroDash ?? false,
     accountingTotals: o?.accountingTotals ?? template?.accountingTotals ?? false,
+    blockBorders: o?.blockBorders ?? false,
     generatedAt: new Date(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     filters: [...(template ? templateFilters(template, filters) : filters), ...(builder ? builderFilters() : [])],

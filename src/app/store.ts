@@ -98,6 +98,8 @@ export interface ReportOptions {
   negativeRed?: boolean;
   zeroDash?: boolean;
   accountingTotals?: boolean;
+  /** a light line with rounded corners around each visual on the builder's pages */
+  blockBorders?: boolean;
   /** the report's filters: every visual that has the field keeps only the rows they keep */
   filters?: ReportFilter[];
 }

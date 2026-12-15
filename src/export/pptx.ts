@@ -7,7 +7,7 @@ import { brandTextColor, contrastText } from '../report/template';
 import { themeOf } from '../report/theme';
 import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableLook } from '../report/tableStyle';
 import type { SheetData } from '../tableau/sheets';
-import { fitCrossTable, fitHeader, fitHeading, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
+import { FRAME, fitCrossTable, fitHeader, fitHeading, fitText, HEAD_PT, placedCharts, placedContents, type Box, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths } from './placedTable';
 import { styleNumbers } from '../report/model';
 import { cleanColumnName } from '../report/columns';
@@ -268,6 +268,11 @@ async function buildPptxPlacedOnce(ctx: ReportContext, plan: PlacedPlan, sheets:
     const slide = pptx.addSlide({ masterName: MASTER });
     for (const item of page.items) {
       const box = fit(item.box);
+      if (item.frame) {
+        // "Borders around visuals": a light rounded rectangle, behind the visual
+        const f = fit(item.frame);
+        slide.addShape(pptx.ShapeType.roundRect, { x: f.x, y: f.y, w: f.w, h: f.h, rectRadius: (FRAME.radius / 72) * fit.scale, line: { color: FRAME.color.slice(1), width: FRAME.width }, fill: { color: 'FFFFFF', transparency: 100 } });
+      }
       if (item.kind === 'text') {
         placedText(slide, item.text!, box, fit.scale);
         continue;

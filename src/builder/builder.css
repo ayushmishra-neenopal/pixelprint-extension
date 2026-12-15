@@ -709,3 +709,7 @@ body.panel .bd-card.off .bd-card-add:hover { background: transparent; color: #9a
    leave a short block (a KPI tile) almost no room for it */
 body.panel .bd-block-body .preview-chart { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
 body.panel .bd-block-body .preview-chart > img { min-height: 0; }
+
+/* "Borders around visuals": the exports' light line with rounded corners, and the room inside it (text boxes stay plain) */
+.bd-pages.framed .bd-block:not(.text-block) { border-radius: calc(6px * var(--s)); padding: calc(5px * var(--s)); }
+.bd-pages.framed .bd-block:not(.text-block):not(.sel):not(:hover) { box-shadow: 0 0 0 1px #c3ccd6; }

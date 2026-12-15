@@ -23,6 +23,8 @@ export interface ChartJob {
   scales?: Array<{ min: number; max: number; step: number }>; // 5c-5: the panels' shared value axis ranges
   width: number; // px
   height: number; // px
+  /** "Borders around visuals": a light line with rounded corners round the chart */
+  framed?: boolean;
   headerRow: number; // "Chart data": the series names
   firstRow: number;
   lastRow: number;
@@ -176,11 +178,11 @@ export function chartXml(job: ChartJob): string {
 
   return (
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace xmlns:c="${NS_C}" xmlns:a="${NS_A}" xmlns:r="${NS_R}">` +
-    '<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/>' +
+    `<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="${job.framed ? 1 : 0}"/>` +
     // CT_Chart: title, autoTitleDeleted, plotArea …
     `<c:chart>${job.title ? chartTitle(job.title) : ''}<c:autoTitleDeleted val="${job.title ? 0 : 1}"/><c:plotArea><c:layout/>${plot}${axes}<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>` +
     `${legendXml}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>` +
-    `<c:spPr>${fill('FFFFFF')}<a:ln><a:noFill/></a:ln></c:spPr>${txPr(900, MUTED)}</c:chartSpace>`
+    `<c:spPr>${fill('FFFFFF')}${job.framed ? `<a:ln w="9525">${fill('C3CCD6')}</a:ln>` : '<a:ln><a:noFill/></a:ln>'}</c:spPr>${txPr(900, MUTED)}</c:chartSpace>`
   );
 }
 

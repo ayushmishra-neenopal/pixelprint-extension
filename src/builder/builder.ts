@@ -8,7 +8,7 @@ import type { SheetChart } from '../charts/model';
 import { copyName, GRID_COLS, GRID_ROWS, sameName, type LayoutBlock, type LayoutPage, type Orientation, type PageSize, type ReportLayout, type ReportOptions, type ShowAs } from '../app/store';
 import type { SheetData } from '../tableau/sheets';
 import { chartPreview, gridPreview } from '../ui/preview';
-import { GAP_PT, HEAD_PT, linesThatFit } from '../export/placed';
+import { FRAME_PAD, GAP_PT, HEAD_PT, linesThatFit } from '../export/placed';
 import { paginate, rowsLabel, tableGrid, type TableGrid } from '../export/placedTable';
 import { matchPreset, REPORT_PRESETS, type ReportPresetId } from '../report/reportPresets';
 import type { ReportContext } from '../report/context';
@@ -342,6 +342,8 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
   });
   const stage = root.querySelector<HTMLElement>('.bd-stage')!;
   const pagesEl = root.querySelector<HTMLElement>('.bd-pages')!;
+  /** "Borders around visuals": points between a visual's border and its content (0 without borders). */
+  const framePad = () => (effective().blockBorders ? FRAME_PAD : 0);
   const inspector = root.querySelector<HTMLElement>('.bd-inspector')!;
   const zoomSel = root.querySelector<HTMLSelectElement>('[data-zoom]')!;
   const saveEl = root.querySelector<HTMLElement>('.bd-save')!;
@@ -838,6 +840,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     geo = pageGeometry(host.page().pageSize, host.page().orientation);
     scale = scaleFor(geo);
     pagesEl.style.setProperty('--s', String(scale));
+    pagesEl.classList.toggle('framed', !!effective().blockBorders);
     const eff = effective();
     tables = new Map();
     pagesEl.replaceChildren(...(eff.coverPage ? [drawCover(eff)] : []), ...(eff.contents ? [drawContents(eff)] : []), ...layout.pages.map((page, i) => drawPage(page, i)));
@@ -1280,7 +1283,10 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const content = await contents.get(key)!;
     const body = el.querySelector<HTMLElement>('.bd-block-body');
     if (!body || !el.isConnected) return;
-    const box = blockBox(b, geo);
+    // "Borders around visuals": the content sits inside the border, as in the exports
+    const pad = b.source.kind !== 'text' ? framePad() : 0;
+    const outer = blockBox(b, geo);
+    const box = { ...outer, width: outer.width - 2 * pad, height: outer.height - 2 * pad };
     const w = box.width;
     const h = box.height - HEAD_PT;
     // the filters this visual keeps rows by, under its heading
@@ -1301,7 +1307,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       // just added and longer than its box: as tall as the page lets it (drawn again at that size)
       if (fresh.delete(b.id)) {
         const header = !grid.form;
-        const longer = paginate(grid, linesThatFit(box.height - GAP_PT, header, grid.metrics), linesThatFit(geo.usable.height - GAP_PT, header, grid.metrics)).length > 1 || data.totalRows > data.rows.length;
+        const longer = paginate(grid, linesThatFit(box.height - GAP_PT, header, grid.metrics), linesThatFit(geo.usable.height - GAP_PT - 2 * framePad(), header, grid.metrics)).length > 1 || data.totalRows > data.rows.length;
         if (longer && growTall(b)) {
           changed();
           return redrawBlock(b);
@@ -1309,7 +1315,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       }
       // split at the table's own sizes (its text size sets the row height), as planPlaced splits it
       const header = !grid.form;
-      const slices = paginate(grid, linesThatFit(box.height - GAP_PT, header, grid.metrics), linesThatFit(geo.usable.height - GAP_PT, header, grid.metrics));
+      const slices = paginate(grid, linesThatFit(box.height - GAP_PT, header, grid.metrics), linesThatFit(geo.usable.height - GAP_PT - 2 * framePad(), header, grid.metrics));
       const first = slices[0];
       const width = box.width - GAP_PT;
       body.replaceChildren(gridPreview(grid, first.from, first.to, { brand: brand().color, theme: effective().theme, width }));
@@ -1520,7 +1526,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
 
   /** The pages a table runs on after its own: its next lines, then rows the preview doesn't hold. */
   const partsOf = (t: TableInfo): Part[] => {
-    const fullFit = linesThatFit(geo.usable.height - GAP_PT, !t.grid.form, t.grid.metrics);
+    const fullFit = linesThatFit(geo.usable.height - GAP_PT - 2 * framePad(), !t.grid.form, t.grid.metrics);
     const read = t.grid.count;
     const later = Array.from({ length: Math.ceil(t.unread / fullFit) }, (_, k) => ({ from: read + k * fullFit + 1, to: Math.min(read + t.unread, read + (k + 1) * fullFit) }));
     return [...t.slices.slice(1).map((slice) => ({ slice })), ...later.map((x) => ({ later: x }))];
@@ -1927,6 +1933,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
         <div class="bd-f"><span>Logo</span><div class="bd-logo">${eff.logo ? `<img alt="Logo" src="${eff.logo}" />` : "<em>PixelPrint's mark</em>"}<label class="bd-btn">Choose…<input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" data-k="logo" hidden /></label>${eff.logo ? '<button type="button" class="bd-link" data-k="logo-off">Remove</button>' : ''}</div></div>
         <label class="bd-f"><span>Brand colour</span><span class="bd-color"><input type="color" data-k="color" /><button type="button" class="bd-link" data-k="color-reset">Workbook's</button></span></label>
         <label class="bd-f"><span>Tables look</span><select data-k="theme">${Object.values(THEMES).map((t) => `<option value="${t.id}">${esc(t.name)}: ${esc(t.description)}</option>`).join('')}</select></label>
+        <label class="bd-check small"><input type="checkbox" data-o="blockBorders" /> <span><b>Borders around visuals</b><small>A light line with rounded corners, in every export</small></span></label>
         <small class="bd-note">Titles, headings, table headers and the cover use the brand colour.</small>`)}
       ${sec('numbers', 'Numbers', eff.negatives === 'brackets' ? 'Negatives in brackets' : eff.negatives === 'minus' ? 'Negatives with a minus' : 'As in Tableau', `
         <label class="bd-f"><span>Negative numbers</span><select data-k="negatives"><option value="tableau">As Tableau shows them</option><option value="brackets">In brackets (1,234)</option><option value="minus">With a minus -1,234</option></select></label>
@@ -1966,7 +1973,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       box.addEventListener('change', () => setOption({ [k]: box.checked }, true));
     }
     // the numbers' look: shown on the tables on the pages, as the exports write them
-    for (const k of ['negativeRed', 'zeroDash', 'accountingTotals'] as const) {
+    for (const k of ['negativeRed', 'zeroDash', 'accountingTotals', 'blockBorders'] as const) {
       const box = field<HTMLInputElement>(k);
       box.checked = !!eff[k];
       box.addEventListener('change', () => setOption({ [k]: box.checked }, true));

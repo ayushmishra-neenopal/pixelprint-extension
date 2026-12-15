@@ -266,7 +266,9 @@ export interface Box {
 }
 
 export interface PlacedItem {
-  box: Box; // on the page, in points
+  box: Box; // on the page, in points (inside the border, when there is one)
+  /** "Borders around visuals": the border's box (light line, rounded corners); the content is FRAME_PAD inside it */
+  frame?: Box;
   title: string;
   continued: boolean; // a table's rows carried over from the page before
   /** table: its columns and only the rows on this page; chart: the chart (placement 'only') */
@@ -310,12 +312,20 @@ export const rowsThatFit = (height: number, m: TableMetrics = DEFAULT_METRICS): 
 export const linesThatFit = (height: number, header: boolean, m: TableMetrics = DEFAULT_METRICS): number =>
   header ? rowsThatFit(height, m) : Math.max(1, Math.floor((height - HEAD_PT - 2) / m.rowPt));
 
+/** "Borders around visuals": points between a visual's border and its content. */
+export const FRAME_PAD = 5;
+/** The border: a light line with rounded corners (points). */
+export const FRAME = { color: '#C3CCD6', width: 0.75, radius: 6 } as const;
+
 /** Pages, boxes and table slices for a layout; `sources` is keyed by block id. */
 export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<string, PlacedSource>, ctx: ReportContext): PlacedPlan {
   const geometry = pageGeometry(page.pageSize, page.orientation);
   const full: Box = inset({ ...geometry.usable });
   const pages: PlacedPage[] = [];
-  type Carry = { block: string; item: PlacedItem; slices: Array<{ from: number; to: number }>; box: Box };
+  type Carry = { block: string; item: PlacedItem; slices: Array<{ from: number; to: number }>; box: Box; frame?: Box };
+  // "Borders around visuals": each visual's border on its box, the content a little inside it
+  const framed = !!ctx.blockBorders;
+  const padIn = (b: Box): Box => ({ x: b.x + FRAME_PAD, y: b.y + FRAME_PAD, width: Math.max(1, b.width - 2 * FRAME_PAD), height: Math.max(1, b.height - 2 * FRAME_PAD) });
   // pages a table continues on that have the person's own visuals beside it
   const conts = new Map<string, LayoutPage>();
   for (const p of layout.pages) if (p.continues) conts.set(`${p.continues.block}|${p.continues.part}`, p);
@@ -326,7 +336,9 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
     const here: PlacedItem[] = [];
     const carry: Carry[] = [];
     for (const block of [...list].sort((a, b) => a.row - b.row || a.col - b.col)) {
-      const box = inset(blockBox(block, geometry));
+      const outer = inset(blockBox(block, geometry));
+      const frame = framed && block.source.kind !== 'text' ? outer : undefined;
+      const box = frame ? padIn(frame) : outer;
       if (block.source.kind === 'text') {
         // a text box: its words, as typed (an empty one is left out)
         if (block.text?.paragraphs.some((p) => p.runs.some((r) => r.text.trim()))) here.push({ box, title: '', continued: false, kind: 'text', data: emptyData('Text box'), text: block.text });
@@ -335,12 +347,12 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
       const src = sources.get(block.id);
       const title = src?.title ?? '';
       if (!src?.data) {
-        here.push({ box, title, continued: false, kind: 'note', data: emptyData(title), note: src?.problem ?? "This visual couldn't be read." });
+        here.push({ box, frame, title, continued: false, kind: 'note', data: emptyData(title), note: src?.problem ?? "This visual couldn't be read." });
         continue;
       }
       const data = src.data;
       if (isDrawnChart(data)) {
-        here.push({ box, title, continued: false, kind: 'chart', data });
+        here.push({ box, frame, title, continued: false, kind: 'chart', data });
         continue;
       }
       // a table (also a chart that couldn't be built: its rows, as the other exports do), as lines:
@@ -348,10 +360,10 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
       const table = { ...data, chart: undefined };
       const grid = tableGrid(table, ctx);
       const header = !grid.form;
-      const slices = paginate(grid, linesThatFit(box.height, header, grid.metrics), linesThatFit(full.height, header, grid.metrics));
-      const item: PlacedItem = { box, title, continued: false, kind: 'table', data: table, grid, lineFrom: slices[0].from, lineTo: slices[0].to, rowsText: rowsLabel(grid, slices[0].from, slices[0].to), full: table };
+      const slices = paginate(grid, linesThatFit(box.height, header, grid.metrics), linesThatFit(frame ? full.height - 2 * FRAME_PAD : full.height, header, grid.metrics));
+      const item: PlacedItem = { box, frame, title, continued: false, kind: 'table', data: table, grid, lineFrom: slices[0].from, lineTo: slices[0].to, rowsText: rowsLabel(grid, slices[0].from, slices[0].to), full: table };
       here.push(item);
-      carry.push({ block: block.id, item, slices, box });
+      carry.push({ block: block.id, item, slices, box, frame });
     }
     return { here, carry };
   };
@@ -364,10 +376,11 @@ export function planPlaced(layout: ReportLayout, page: PdfOptions, sources: Map<
     const at = pages.length;
     pages.push({ items: here });
     for (const c of carry) {
-      const box: Box = { x: c.box.x, width: c.box.width, y: full.y, height: full.height };
+      const frame: Box | undefined = c.frame ? { x: c.frame.x, width: c.frame.width, y: full.y, height: full.height } : undefined;
+      const box: Box = frame ? padIn(frame) : { x: c.box.x, width: c.box.width, y: full.y, height: full.height };
       const pageOf = [at];
       c.slices.slice(1).forEach((sl, k) => {
-        const cont: PlacedItem = { ...c.item, box, continued: true, lineFrom: sl.from, lineTo: sl.to, rowsText: rowsLabel(c.item.grid!, sl.from, sl.to), groups: undefined };
+        const cont: PlacedItem = { ...c.item, box, frame, continued: true, lineFrom: sl.from, lineTo: sl.to, rowsText: rowsLabel(c.item.grid!, sl.from, sl.to), groups: undefined };
         pageOf.push(pages.length);
         const own = conts.get(`${c.block}|${k + 1}`);
         if (!own) return void pages.push({ items: [cont] });

@@ -11,7 +11,7 @@ import { themeOf, type ReportTheme } from '../report/theme';
 import type { SheetChart } from '../charts/model';
 import { isNumericCell, type CrossTable } from '../charts/crossTable';
 import type { Cell, SheetData } from '../tableau/sheets';
-import { fitCrossTable, fitHeader, fitHeading, fitText, placedContents, type FittedCross, type PlacedItem, type PlacedPlan } from './placed';
+import { FRAME, fitCrossTable, fitHeader, fitHeading, fitText, placedContents, type FittedCross, type PlacedItem, type PlacedPlan } from './placed';
 import { gridWidths, type GridLine, type TableGrid } from './placedTable';
 import { DEFAULT_TABLE_SIZE, TABLE_FONTS, tableFont, tableLook, type TableFont } from '../report/tableStyle';
 
@@ -140,6 +140,8 @@ function placedContent(ctx: ReportContext, plan: PlacedPlan, ink: string): unkno
   plan.pages.forEach((page, i) => {
     if (i > 0) out.push({ text: '', pageBreak: 'before' });
     for (const item of page.items) {
+      const f = item.frame;
+      if (f) out.push({ absolutePosition: { x: f.x, y: f.y }, canvas: [{ type: 'rect', x: 0, y: 0, w: f.width, h: f.height, r: FRAME.radius, lineColor: FRAME.color, lineWidth: FRAME.width }] });
       out.push({ absolutePosition: { x: item.box.x, y: item.box.y }, columns: [{ width: item.box.width, stack: placedBlock(ctx, item, ink) }] });
     }
     // last on the page, so on top of the tables and charts

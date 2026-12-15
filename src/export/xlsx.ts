@@ -701,6 +701,7 @@ function placedXlsxItem(
     at: { row: area.row, col: area.col },
     width: area.width,
     height: area.height,
+    framed: !!ctx.blockBorders,
     headerRow: header.number,
     firstRow,
     lastRow,

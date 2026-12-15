@@ -25,6 +25,7 @@ export interface ReportContext {
   watermarkImage?: string;
   theme?: ReportThemeId; // 6e (default classic)
   zeroDash?: boolean; // 6f: zeros written "–"
+  blockBorders?: boolean; // the builder's pages: a light rounded border around each visual
   accountingTotals?: boolean; // 6f: double underline under the final total
   generatedAt: Date;
   timeZone: string;
