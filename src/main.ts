@@ -33,6 +33,7 @@ import { readSheetAll, readSheetColumns, readSheetPreview, type SheetData } from
 import { buildSheetChart, chartOptionsFor, wantsChart, type SheetChart } from './charts/model';
 import { matchColumn, readSheetSpec, type SheetSpec, type SpecField } from './charts/suggest';
 import { buildTableauVisual, fromTableauVisual } from './charts/tableauVisual';
+import { isPlainTable } from './charts/crossTable';
 import { captureSheet, forgetImages, helperRunning, imageSvg, workbookName } from './tableau/viewImage';
 import { cleanDashboardImage, pixelprintZones } from './tableau/cleanDashboard';
 import { duplicateReport, keepFile, listReports, NameTaken, renameReport, retitled, saveReport, storeKind, StoreOffline, type FileFormat, type SavedReport, type LayoutBlock, type Orientation, type PageSize, type ReportLayout, type ReportSetup, type ShowAs } from './app/store';
@@ -1311,9 +1312,15 @@ const specOf = (sheet: Worksheet): Promise<SheetSpec | undefined> => {
  */
 async function settingFor(sheet: Worksheet, show: ShowAs, raw: SheetData, own?: SheetSetting): Promise<SheetSetting> {
   const base = baseSetting(sheet, raw, own);
-  if (show === 'table') return { ...base, chart: undefined };
+  if (show === 'table' || (show === 'tableau' && (await plainTable(sheet, raw)))) return { ...base, chart: undefined };
   const chart = base.chart ?? (await suggestedChart(sheet, raw));
   return { ...base, chart: { ...chart, placement: 'only', source: show === 'tableau' ? 'tableau' : 'pixelprint' } };
+}
+
+/** A sheet that is a plain table in Tableau (a list of rows): its Tableau visual is that table (isPlainTable). */
+async function plainTable(sheet: Worksheet, raw: SheetData): Promise<boolean> {
+  const spec = await specOf(sheet);
+  return !!spec && isPlainTable(spec, raw);
 }
 
 /** A visual's settings: its own (edited in the builder), else the workbook's (Configure), else defaults. */
@@ -1421,7 +1428,8 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
   let setting = await settingFor(sheet, block.show, raw, block.setting);
   // the columns (and colour scales) over every row read, then the first rows shown
   // every row read (groups and totals add up as in the exports); the builder shows what fits
-  if (block.show === 'table') return { kind: 'table', data: applyColumns(raw, setting), filtered };
+  // a plain table in Tableau shown as its "Tableau visual" is that table (settingFor gives it no chart)
+  if (block.show === 'table' || !setting.chart) return { kind: 'table', data: applyColumns(raw, setting), filtered, ...(block.show === 'tableau' ? { tableOnly: true } : {}) };
   let chart = await sheetChart(sheet, raw, setting);
   if (!isDrawn(chart)) {
     // the rows kept from the panel's last read may be from before the sheet was ready (still
@@ -1789,7 +1797,7 @@ async function readPlaced(layout: ReportLayout, progress: { step(text: string): 
     const raw = applyReportFilters(all, filtersFor(block));
     const setting = await settingFor(sheet, block.show, raw, block.setting);
     const data = applyColumns(raw, setting);
-    if (block.show !== 'table') {
+    if (block.show !== 'table' && setting.chart) {
       data.chart = await sheetChart(sheet, raw, setting);
       // the export prints the rows instead: say why, with what was read (for a matching problem)
       if (!isDrawn(data.chart)) await fieldsReport(sheet, raw, data.chart?.problem ?? 'No chart could be made from this sheet');

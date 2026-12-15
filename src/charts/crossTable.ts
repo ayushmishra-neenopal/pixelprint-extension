@@ -39,6 +39,18 @@ const MAX_CELLS = 5000;
  * The sheet as a cross table, or undefined when it isn't one (a measure on Rows/Columns makes
  * it a chart; another mark type is a chart too).
  */
+/**
+ * A sheet that Tableau shows as a plain table (one card of text marks) which isn't a cross table PixelPrint can
+ * rebuild (a row-per-record list): its "Tableau visual" is the table itself, so it shows and exports as a table.
+ */
+export function isPlainTable(spec: SheetSpec, raw: SheetData): boolean {
+  let cards = spec.marks;
+  if (cards.length > 1 && cards[0].encodings.length === 0) cards = cards.slice(1);
+  if (cards.length !== 1 || !TABLE_MARKS.has(cards[0].type.toLowerCase())) return false;
+  if ([...spec.rows, ...spec.columns].some((f) => f.continuous && f.role === 'measure' && f.name !== 'Measure Values')) return false;
+  return !buildCrossTable(spec, raw, '');
+}
+
 export function buildCrossTable(spec: SheetSpec, raw: SheetData, title: string): CrossTable | undefined {
   const columns = raw.columns.map((c, i) => ({ ...c, i }));
   const col = (f: SpecField) => (/^Measure (Names|Values)$/.test(f.name) ? columns.find((c) => c.name === f.name) : matchColumn(columns, f));
