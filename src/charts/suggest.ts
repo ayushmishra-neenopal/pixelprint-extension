@@ -123,7 +123,7 @@ export function suggestFromSpec(spec: SheetSpec, columns: Column[], sample?: She
   if (cards.length > measures.length && cards.length > 1 && cards[0].encodings.length === 0) cards = cards.slice(1);
   const kindOf = (type: string): SeriesKind | undefined => {
     const t = type.toLowerCase();
-    if (t === 'bar' || t === 'ganttbar' || t === 'pie' || t === 'square') return 'column';
+    if (t === 'bar' || t === 'ganttbar' || t === 'gantt-bar' || t === 'pie' || t === 'square') return 'column';
     if (t === 'line') return 'line';
     if (t === 'area') return 'area';
     if (t === 'circle' || t === 'shape') return 'line';

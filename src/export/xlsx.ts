@@ -616,10 +616,12 @@ function placedXlsxItem(
   plainJobs: PlainChartJob[],
 ): number {
   const reach = (rows: number) => (area.row - 2 + rows) * ROW_PX;
+  // a picture fits the block as it is (the minimum height below is for Excel's own charts only)
+  const box = area;
   const picture = (png: { base64: string; width: number; height: number }) => {
-    const k = Math.min(area.width / png.width, area.height / png.height);
+    const k = Math.min(box.width / png.width, box.height / png.height);
     const ext = { width: Math.round(png.width * k), height: Math.round(png.height * k) };
-    ws.addImage(wb.addImage({ base64: png.base64, extension: 'png' }), { tl: { col: area.col, row: area.row }, ext });
+    ws.addImage(wb.addImage({ base64: png.base64, extension: 'png' }), { tl: { col: box.col, row: box.row }, ext });
     return reach(Math.ceil(ext.height / ROW_PX));
   };
   if (it.kind === 'note') {
@@ -630,7 +632,8 @@ function placedXlsxItem(
   if (it.kind === 'table') return reach(placedXlsxTable(ws, ctx, it.full ?? it.data, it.grid ?? tableGrid(it.full ?? it.data, ctx), area.row + 1, area.col + 1) + 1);
   const chart = it.data.chart!;
   if (!chart.model && chart.table) return reach(placedXlsxCross(ws, chart.table, area.row + 1, area.col + 1) + 1);
-  // a native chart shorter than this can't show its axis labels in Excel; what's under it moves down
+  // Excel's own charts (native, treemap, pie, scatter) shorter than this can't show their axis labels: they get
+  // this much, and what's under them moves down (pictures keep the block's size: see picture above)
   if (area.height < MIN_XLSX_CHART_PX) area = { ...area, height: MIN_XLSX_CHART_PX };
   const rows = Math.ceil(area.height / ROW_PX);
   if (!chart.model && chart.picture?.png) {

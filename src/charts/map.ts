@@ -55,7 +55,8 @@ export function buildMap(spec: SheetSpec, raw: SheetData): MapData | undefined {
   })();
   const colorE = enc('color');
   const colorC = colorE ? matchColumn(columns, colorE.field) : undefined;
-  const density = (card?.type ?? '').toLowerCase().includes('density');
+  // Tableau's API names the density mark 'heatmap' (MarkType.Heatmap); older designs say 'density'
+  const density = /density|heatmap/.test((card?.type ?? '').toLowerCase());
 
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
   const located: Array<{ lat: number; lon: number; size?: number; color?: number | string }> = [];

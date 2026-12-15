@@ -141,13 +141,19 @@ function dashboardZones() {
   return { zones, others: shown.filter((o) => NOT_IN_REPORTS.has(String(o.type))).length };
 }
 
+/** Tableau Desktop (or Tableau Public's desktop app, or a context Tableau doesn't say): where the helper can run. */
+function onDesktop(): boolean {
+  const where = tableauContext();
+  return !where || where === 'desktop' || where === 'public-desktop';
+}
+
 /** On Tableau Desktop: whether PixelPrint's helper answered when last asked (undefined: not asked yet). */
 let helperUp: boolean | undefined;
+let helperWatch = false;
 const HELPER_NEEDED = "Needs PixelPrint's helper running on this computer: use Dashboard layout";
 /** Ask whether the helper runs (Desktop only); the builder's cards follow when the answer changes. */
 function checkHelper(): void {
-  const where = tableauContext();
-  if (where && where !== 'desktop' && where !== 'public-desktop') return;
+  if (!onDesktop()) return;
   void helperRunning().then((up) => {
     if (up === helperUp) return;
     helperUp = up;
@@ -157,7 +163,7 @@ function checkHelper(): void {
 
 /**
  * Why the dashboard picture can't be added here: only Tableau Desktop (and Tableau Public's desktop app) has
- * PixelPrint's helper next to it to draw it. Undefined where it can (or where Tableau doesn't say).
+ * PixelPrint's helper next to it to draw it, and only while the helper runs (checkHelper). Undefined where it can.
  */
 function pictureOff(): string | undefined {
   const where = tableauContext();
@@ -1111,6 +1117,11 @@ function showBuilder(layout: ReportLayout): void {
     },
   }, layout);
   checkHelper();
+  // the helper started (or stopped) while the builder is open: the card follows when PixelPrint gets focus again
+  if (!helperWatch) {
+    helperWatch = true;
+    window.addEventListener('focus', () => builder && checkHelper());
+  }
 }
 
 /** The open report has changes that aren't saved yet. */
@@ -1412,7 +1423,7 @@ async function blockContent(block: LayoutBlock): Promise<BlockContent> {
       ? { kind: 'image', url: `data:image/png;base64,${shot.base64}` }
       : {
           kind: 'error',
-          text: pictureOff()
+          text: !onDesktop()
             ? "Tableau's exact picture of the dashboard can only be made on Tableau Desktop for now: the exports leave it out here. Use Dashboard layout to rebuild the dashboard from its sheets."
             : "Tableau's exact picture of the dashboard is taken by PixelPrint's helper, a small program that runs on this computer next to Tableau Desktop, and it isn't running. The exports leave this picture out. Remove it and use Dashboard layout (it rebuilds the dashboard from its sheets), or start the helper and reopen the report.",
         };
@@ -1497,6 +1508,7 @@ async function explainBlock(block: LayoutBlock): Promise<string> {
   const raw = rawPreviews.get(name);
   if (!sheet || !raw) return "The sheet's own Tableau visual.";
   const spec = await specOf(sheet);
+  if (spec && isPlainTable(spec, raw)) return 'This sheet is a list of rows in Tableau, so its Tableau visual is that table: its rows go in as a table, continuing on the next pages. Choose Table to style it.';
   return describeTableauVisual(spec, raw.columns.map((c) => ({ name: c.name, id: c.id, dataType: c.dataType })), raw);
 }
 
@@ -1660,7 +1672,9 @@ async function exportReport(format: ReportFormat): Promise<void> {
       progress.step(`Reading "${title}" (${i + 1} of ${sheets.length})…`);
       const raw = await readSheetAll(sheet);
       const block = sheetBlocks?.[i];
-      const setting = block ? await settingFor(sheet, block.show, raw) : sheetSetting(sheet.name);
+      let setting = block ? await settingFor(sheet, block.show, raw) : sheetSetting(sheet.name);
+      // a plain table in Tableau set up as its "Tableau visual": its rows, not a blank picture (as in the builder)
+      if (!block && setting?.chart?.source === 'tableau' && setting.chart.placement !== 'none' && (await plainTable(sheet, raw))) setting = { ...setting, chart: undefined };
       const sheetData = applyColumns(raw, setting);
       if (CHART_FORMATS.has(format)) sheetData.chart = await sheetChart(sheet, raw, setting);
       if (block?.title) sheetData.displayName = block.title;
