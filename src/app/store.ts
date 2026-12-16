@@ -211,9 +211,15 @@ const ON_HELPER = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$
 /** 'workbook' when reports are kept in the Tableau workbook (hosted), 'folder' on the helper. */
 export const storeKind = (): 'folder' | 'workbook' => (ON_HELPER ? 'folder' : 'workbook');
 
-export async function listReports(): Promise<{ reports: SavedReport[]; folder: string }> {
+/**
+ * The saved reports, newest first. `{ files: false }`: for a list of names, without looking up the
+ * files this browser keeps for each report (one lookup per report, and they pile up with every export).
+ */
+export async function listReports({ files = true }: { files?: boolean } = {}): Promise<{ reports: SavedReport[]; folder: string }> {
   if (ON_HELPER) return call('/api/reports');
-  return { reports: await withFiles(await readList<SavedReport>(REPORTS_KEY)), folder: WORKBOOK };
+  const reports = await readList<SavedReport>(REPORTS_KEY);
+  if (!files) return { reports: [...reports].sort(newestFirst).map((r) => ({ ...r, files: [] })), folder: WORKBOOK };
+  return { reports: await withFiles(reports), folder: WORKBOOK };
 }
 export const getReport = async (id: string): Promise<SavedReport> => (ON_HELPER ? call(`/api/reports/${encodeURIComponent(id)}`) : workbookReport(id));
 export const saveReport = async (r: ReportSetup): Promise<{ report: SavedReport; folder: string }> => (ON_HELPER ? call('/api/reports', { json: r }) : saveInWorkbook(r));
@@ -293,9 +299,16 @@ export async function renameReport(id: string, name: string): Promise<SavedRepor
   const report = (await saveReport({ ...setup, name, options: retitled(setup.options, saved.name, name) })).report;
   try {
     const { schedules } = await listSchedules();
-    for (const s of schedules.filter((x) => x.reportId === id && x.name !== report.name)) {
-      const subject = s.subject === `${s.name} - Auto Delivery` ? `${report.name} - Auto Delivery` : s.subject;
-      await saveSchedule({ ...s, name: report.name, subject });
+    const renamed = schedules
+      .filter((x) => x.reportId === id && x.name !== report.name)
+      .map((s) => ({ ...s, name: report.name, subject: s.subject === `${s.name} - Auto Delivery` ? `${report.name} - Auto Delivery` : s.subject }));
+    if (ON_HELPER) for (const s of renamed) await saveSchedule(s);
+    else if (renamed.length) {
+      // in the workbook: every schedule saved as saveSchedule saves it, one after another, then the list
+      // written once (each write sends the workbook's whole settings to Tableau)
+      let list = schedules;
+      for (const s of renamed) list = withSchedule(list, s).list;
+      await writeList(SCHEDULES_KEY, list);
     }
   } catch (err) {
     console.warn(`[PixelPrint] schedules of "${report.name}" still show its old name: ${err instanceof Error ? err.message : String(err)}`);
@@ -435,14 +448,19 @@ async function saveInWorkbook(body: ReportSetup): Promise<{ report: SavedReport;
 }
 
 async function scheduleInWorkbook(body: Schedule): Promise<{ schedule: Schedule }> {
+  const { list, next } = withSchedule(await readList<Schedule>(SCHEDULES_KEY), body);
+  await writeList(SCHEDULES_KEY, list);
+  return { schedule: next };
+}
+
+/** The schedules list with one schedule saved in it (new, or in place of the one with its id), at the end. */
+function withSchedule(all: Schedule[], body: Schedule): { list: Schedule[]; next: Schedule } {
   if (!body.name?.trim()) throw new Error('A schedule needs a report.');
-  const all = await readList<Schedule>(SCHEDULES_KEY);
   const id = body.id && /^[a-z0-9-]{1,80}$/.test(body.id) ? body.id : `sched-${randomHex(4)}`;
   const old = all.find((s) => s.id === id);
   const now = new Date().toISOString();
   const next: Schedule = { ...old, ...body, id, createdBy: old?.createdBy ?? (user() || 'unknown'), createdAt: old?.createdAt ?? now, updatedAt: now };
-  await writeList(SCHEDULES_KEY, [...all.filter((s) => s.id !== id), next]);
-  return { schedule: next };
+  return { list: [...all.filter((s) => s.id !== id), next], next };
 }
 
 // ---------------------------------------------------------------- exported files, in this browser
@@ -498,20 +516,55 @@ async function getFile(report: string, name: string): Promise<Blob> {
   return f.blob;
 }
 
-async function filesOf(report: string): Promise<SavedFile[]> {
-  const all = (await inStore('readonly', (s) => s.index('report').getAll(report))) as StoredFile[];
-  return all.map((f) => ({ name: f.name, size: f.size, savedAt: f.savedAt })).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+/** A report's kept files as listed, newest first. */
+const savedFiles = (all: StoredFile[]): SavedFile[] => all.map((f) => ({ name: f.name, size: f.size, savedAt: f.savedAt })).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+
+/** Every file kept for a report, deleted in one go (one transaction, not one per file). */
+function dropFiles(report: string): Promise<void> {
+  return inStore('readwrite', (s) => {
+    const keys = s.index('report').getAllKeys(report);
+    // asked while the transaction is still open, so the deletes go in it
+    keys.onsuccess = () => keys.result.forEach((k) => s.delete(k));
+    return keys;
+  }).then(() => undefined);
 }
 
-async function dropFiles(report: string): Promise<void> {
-  const keys = (await inStore('readonly', (s) => s.index('report').getAllKeys(report))) as IDBValidKey[];
-  for (const k of keys) await inStore('readwrite', (s) => s.delete(k));
-}
+const newestFirst = (a: SavedReport, b: SavedReport) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
 
 /** The reports with the files this browser keeps for them (none when it can't keep files). */
 async function withFiles(reports: SavedReport[]): Promise<SavedReport[]> {
-  const sorted = [...reports].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-  return Promise.all(sorted.map(async (r) => ({ ...r, files: await filesOf(r.id).catch(() => []) })));
+  const sorted = [...reports].sort(newestFirst);
+  if (!sorted.length) return [];
+  const files = await keptFiles(sorted.map((r) => r.id)).catch(() => sorted.map(() => []));
+  return sorted.map((r, i) => ({ ...r, files: files[i] }));
+}
+
+/** Each report's kept files, all looked up in one transaction; a report whose lookup fails has none. */
+function keptFiles(reports: string[]): Promise<SavedFile[][]> {
+  return filesDb().then(
+    (db) =>
+      new Promise<SavedFile[][]>((resolve, reject) => {
+        const out: SavedFile[][] = reports.map(() => []);
+        const tx = db.transaction(FILES, 'readonly');
+        const index = tx.objectStore(FILES).index('report');
+        reports.forEach((report, i) => {
+          try {
+            const req = index.getAll(report);
+            req.onsuccess = () => (out[i] = savedFiles(req.result as StoredFile[]));
+            req.onerror = (e) => {
+              // this report only: the others are still looked up
+              e.preventDefault();
+              e.stopPropagation();
+            };
+          } catch {
+            // not a key the browser takes: this report has none
+          }
+        });
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error ?? new Error('The browser refused.'));
+        tx.onabort = () => reject(tx.error ?? new Error('The browser refused (is it out of space?).'));
+      }),
+  );
 }
 
 /** The next `count` run times of a schedule (UI only: nothing runs them yet). */

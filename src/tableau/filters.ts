@@ -20,11 +20,17 @@ export interface AppliedFilter {
 // A dashboard filter shown once usually applies to several sheets, and Tableau
 // reports it once per sheet. Merge identical ones so the report lists each only once;
 // two sheets with their own filter on the same field but a different selection stay separate.
-export async function readFilters(dashboard: Dashboard): Promise<AppliedFilter[]> {
+// `together`: every sheet is asked at once (an export, waiting on the answer), not one after another;
+// the answers are still taken in sheet order, so the list and the first error are the same.
+export async function readFilters(dashboard: Dashboard, together = false): Promise<AppliedFilter[]> {
   const byField = new Map<string, AppliedFilter>();
 
-  for (const sheet of dashboard.worksheets) {
-    const filters = await sheet.getFiltersAsync();
+  const sheets = dashboard.worksheets;
+  const asked = together ? sheets.map((sheet) => sheet.getFiltersAsync()) : undefined;
+  // a sheet after a failing one is still answered: nobody waits for it, so nothing is reported
+  asked?.forEach((p) => p.catch(() => undefined));
+  for (const [i, sheet] of sheets.entries()) {
+    const filters = await (asked ? asked[i] : sheet.getFiltersAsync());
     for (const filter of filters) {
       const described = describe(filter);
       const key = `${filter.fieldName}|${filter.filterType}|${described.description}`;

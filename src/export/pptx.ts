@@ -169,13 +169,43 @@ function newDeck(ctx: ReportContext, sheets: SheetData[]) {
   return { pptx, brand, ink, logo, logoData, generated, watermarkOptions };
 }
 
+// pptxgenjs 4.0.1 fills a JSZip (the same jszip module as ours) and ends `write()` with
+// `zip.generateAsync({ type: outputType })`. Asked for this private type, generateAsync hands
+// back that JSZip itself, so the deck's files can be compressed directly instead of being
+// written as an uncompressed zip (117 MB for a 417-slide table) and read back. Every other
+// generateAsync call (Word, Excel, the treemap workbooks, pptxgenjs's own embedded workbooks)
+// goes through unchanged.
+const DECK_ZIP = 'pixelprint-deck-zip';
+let deckZipHook = false;
+
+/** pptxgenjs's own JSZip with every deck file added and nothing written yet. */
+async function deckZip(pptx: PptxGenJS): Promise<JSZip> {
+  if (!deckZipHook) {
+    deckZipHook = true;
+    const proto = JSZip.prototype as unknown as { generateAsync: (this: JSZip, ...args: unknown[]) => Promise<unknown> };
+    const generate = proto.generateAsync;
+    proto.generateAsync = function (this: JSZip, ...args: unknown[]) {
+      return (args[0] as { type?: unknown } | undefined)?.type === DECK_ZIP ? Promise.resolve(this) : generate.apply(this, args);
+    };
+  }
+  try {
+    const zip = (await pptx.write({ outputType: DECK_ZIP as never })) as unknown;
+    if (zip instanceof JSZip) return zip;
+  } catch {
+    // fall through to the plain write below
+  }
+  // A pptxgenjs that doesn't pass outputType through: write it uncompressed and read it back,
+  // as before. Writing twice is safe (placeholders and media are only added once).
+  return JSZip.loadAsync((await pptx.write({ outputType: 'arraybuffer' })) as ArrayBuffer);
+}
+
 /** Write the deck: editable treemaps, combo and scatter fixes, compressed. */
 async function finishDeck(pptx: PptxGenJS, sheets: SheetData[]): Promise<Blob> {
   // Compress. pptxgenjs stores the zip uncompressed (16 MB for 56 slides of tables) and in
   // 4.0.1 `write()` can't compress: with an outputType it ignores `compression`, without one
-  // it crashes. So re-zip its output with DEFLATE (JSZip, which pptxgenjs is built on).
-  const raw = (await pptx.write({ outputType: 'arraybuffer' })) as ArrayBuffer;
-  const zip = await JSZip.loadAsync(raw);
+  // it crashes. So take the JSZip it filled (JSZip is what pptxgenjs is built on) and
+  // compress that with DEFLATE.
+  const zip = await deckZip(pptx);
   // treemaps: Tableau's picture becomes the fallback of an editable Office treemap
   await placeTreemapsPptx(zip, treemapsOf(sheets));
   // 5c-2: pptxgenjs puts the categories ON the tick marks (crossBetween midCat) in every combo

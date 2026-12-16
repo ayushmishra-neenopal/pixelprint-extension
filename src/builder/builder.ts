@@ -848,6 +848,7 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     placeShowBar();
     stage.scrollTop = top;
     stage.scrollLeft = left;
+    autoDrawn = ''; // the automatic pages went with the old pages
   };
 
   const drawPage = (page: LayoutPage, index: number): HTMLElement => {
@@ -1580,8 +1581,14 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     position(box, { col: b.col, span: b.span, row: 0, rows: GRID_ROWS }, GAP_PT / 2);
     grid.appendChild(box);
     const body = box.querySelector<HTMLElement>('.bd-block-body')!;
-    if (part?.slice) later(el, () => fillPart(body, t, part, t.title));
-    else fillPart(body, t, part, t.title);
+    if (part?.slice) {
+      const fill = () => later(el, () => fillPart(body, t, part, t.title));
+      relazy.set(el, () => {
+        body.replaceChildren();
+        fill();
+      });
+      fill();
+    } else fillPart(body, t, part, t.title);
     // the page as it would be: the table's column held, nothing else on it (none beside a full-width table:
     // only "Dashboard layout" can be dropped there, and it goes on a page of its own)
     const page = GRID_COLS - b.span > 0 ? virtualBeside(b, k) : undefined;
@@ -1636,6 +1643,17 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
     const top = stage.scrollTop;
     // every visual drawn: the pages are their real height again
     if (!pagesEl.querySelector('.bd-block .bd-loading')) releaseHeight();
+    // nothing the automatic pages are drawn from changed since they were drawn (another visual was redrawn): they stay
+    const sig = autoInputs();
+    if (sig === autoDrawn) {
+      // as drawn again: no drop marker or note left on them, and their table rows built once they come near
+      // the view (a page out of view holds none)
+      pagesEl.querySelectorAll('.bd-page.auto .bd-ghost, .bd-page.auto .bd-flash').forEach((x) => x.remove());
+      pagesEl.querySelectorAll('.bd-page.auto, .bd-held').forEach((el) => relazy.get(el)?.());
+      stage.scrollTop = top;
+      return;
+    }
+    autoDrawn = sig;
     pagesEl.querySelectorAll('.bd-page.auto').forEach((x) => x.remove());
     const elOf = (p: LayoutPage) => pagesEl.querySelector<HTMLElement>(`.bd-page[data-page="${p.id}"]`);
     const follow = (page: LayoutPage, after: HTMLElement): HTMLElement => {
@@ -1658,9 +1676,16 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
             const body = held.querySelector<HTMLElement>('.bd-block-body')!;
             const part = parts[k - 1];
             if (t && part?.slice) {
-              body.replaceChildren();
-              later(held, () => fillPart(body, t, part, titleOf(b)));
-            } else fillPart(body, t, part, titleOf(b));
+              const again = () => {
+                body.replaceChildren();
+                later(held, () => fillPart(body, t, part, titleOf(b)));
+              };
+              relazy.set(held, again);
+              again();
+            } else {
+              relazy.delete(held);
+              fillPart(body, t, part, titleOf(b));
+            }
           }
           after.after(el);
           after = follow(own, el);
@@ -1679,6 +1704,28 @@ export function mountBuilder(root: HTMLElement, host: BuilderHost, initial: Repo
       if (n) n.textContent = `Page ${i + 1} of ${all.length}`;
     });
     stage.scrollTop = top;
+  };
+
+  /** What the automatic pages (and the tables' columns on pages beside them) were last drawn from ('' after a redraw). */
+  let autoDrawn = '';
+  /** An automatic page (or a table's column beside it) whose rows are drawn lazily: back to waiting for the view, as when it is drawn. */
+  const relazy = new WeakMap<Element, () => void>();
+  /** Each drawn table's number (a table drawn again is a new entry, never changed in place). */
+  const tableIds = new WeakMap<object, number>();
+  let tableSeq = 0;
+  /** Everything the automatic pages are drawn from: the same string, the same pages. */
+  const autoInputs = (): string => {
+    const eff = effective();
+    const idOf = (t: object) => tableIds.get(t) ?? (tableIds.set(t, ++tableSeq), tableSeq);
+    return JSON.stringify([
+      scale, geo.width, geo.height, geo.usable, framePad(), extraPages(), eff.title, eff.footerText, eff.watermark, brand().color, eff.theme, host.dashboard,
+      // a visual only matters here with a table drawn, or pages beside its table (where it is decides where they go)
+      layout.pages.map((p) => [
+        p.id,
+        p.continues ?? null,
+        p.blocks.map((b) => (tables.has(b.id) || layout.pages.some((x) => x.continues?.block === b.id) ? [b.id, b.col, b.row, b.span, b.rows, titleOf(b), tables.has(b.id) ? idOf(tables.get(b.id)!) : 0] : b.id)),
+      ]),
+    ]);
   };
 
   // ---------------------------------------------------------------- the report's options

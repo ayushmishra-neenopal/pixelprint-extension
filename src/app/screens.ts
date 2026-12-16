@@ -649,7 +649,7 @@ export function renderSchedules(ctx: ScreenContext, o: ScheduleOptions): void {
   };
 
   shell(`<p class="pe-muted">Loading schedules…</p>`);
-  Promise.all([listReports(), listSchedules()])
+  Promise.all([listReports({ files: false }), listSchedules()]) // the reports' kept files aren't shown here
     .then(([r, sc]) => {
       reports = r.reports;
       schedules = sc.schedules;

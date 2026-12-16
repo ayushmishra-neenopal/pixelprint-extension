@@ -92,8 +92,26 @@ const PREVIEW_LIMIT_MS = 45_000;
 const ALL_ROWS_LIMIT_MS = 300_000; // every row of a big sheet, for an export
 const COLUMNS_LIMIT_MS = 20_000;
 
+/**
+ * Preview reads still waiting in the queue, by row count and sheet. Asking again for the same sheet
+ * and rows before that read has started (a builder block, the panel's refresh and the inventory's
+ * sample, all at once) shares it: it starts after both were asked, so it is as new as a read of
+ * one's own. A read that has started is never shared (a refresh after a filter change gets a read
+ * made after the change), and nothing is kept once read.
+ */
+const waiting = new Map<string, Promise<SheetData>>();
+
 export function readSheetPreview(worksheet: Worksheet, maxRows: number): Promise<SheetData> {
-  return oneAtATime(`"${worksheet.name}"`, PREVIEW_LIMIT_MS, () => readPreviewNow(worksheet, maxRows));
+  const key = `${maxRows}|${worksheet.name}`;
+  const queued = waiting.get(key);
+  // the shared read failed: this caller's own read, as it would have had (it may well succeed)
+  if (queued) return queued.catch(() => readSheetPreview(worksheet, maxRows));
+  const read: Promise<SheetData> = oneAtATime(`"${worksheet.name}"`, PREVIEW_LIMIT_MS, () => {
+    if (waiting.get(key) === read) waiting.delete(key); // started: from now on, not shared
+    return readPreviewNow(worksheet, maxRows);
+  });
+  waiting.set(key, read);
+  return read;
 }
 
 async function readPreviewNow(worksheet: Worksheet, maxRows: number): Promise<SheetData> {

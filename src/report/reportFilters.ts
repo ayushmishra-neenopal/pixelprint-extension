@@ -166,7 +166,11 @@ export function fieldInfos(data: SheetData[], max = 400): FieldInfo[] {
       }
     });
   }
+  // One collator for every comparison: localeCompare with options builds a new one each call,
+  // which costs ~30 ms per 400-value field on every report-panel draw. Same locale and options,
+  // so the same order.
+  const byText = new Intl.Collator(undefined, { numeric: true }).compare;
   return [...out.values()]
-    .map(({ seen, ...f }) => ({ ...f, values: [...seen].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) }))
+    .map(({ seen, ...f }) => ({ ...f, values: [...seen].sort(byText) }))
     .sort((a, b) => Number(a.type === 'number') - Number(b.type === 'number') || a.label.localeCompare(b.label));
 }

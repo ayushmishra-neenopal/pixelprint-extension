@@ -262,7 +262,7 @@ function askReportName(back?: ReportSetup): void {
     return dup;
   };
   let suggestedName: string | undefined;
-  void listReports()
+  void listReports({ files: false }) // the names only
     .then(({ reports }) => {
       taken = new Set(reports.filter((r) => r.id !== back?.id).map((r) => sameName(r.name)));
       // a suggestion that's taken: the next free one

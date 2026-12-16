@@ -53,7 +53,7 @@ function rowsGrid(data: SheetData, ctx: ReportContext): Omit<TableGrid, 'metrics
   const lines: GridLine[] = [];
   let n = 0;
   m.groups.forEach((g, gi) => {
-    if (g.band) lines.push({ kind: 'band', text: `${g.band.label}: ${g.band.value}  (${g.band.rows.toLocaleString('en-US')} row${g.band.rows === 1 ? '' : 's'})`, first: gi === 0 });
+    if (g.band) lines.push({ kind: 'band', text: `${g.band.label}: ${g.band.value}  (${enUS(g.band.rows)} row${g.band.rows === 1 ? '' : 's'})`, first: gi === 0 });
     g.rows.forEach((cells, i) => lines.push({ kind: 'cells', role: 'row', cells, stripe: i % 2 === 1, n: ++n }));
     if (g.total) lines.push({ kind: 'cells', role: 'total', cells: g.total, stripe: false });
   });
@@ -77,7 +77,7 @@ function formGrid(data: SheetData, ctx: ReportContext): Omit<TableGrid, 'metrics
   let longestLabel = 4;
   let longestValue = 4;
   m.groups.forEach((g, gi) => {
-    if (g.band) lines.push({ kind: 'band', text: `${g.band.label}: ${g.band.value}  (${g.band.rows.toLocaleString('en-US')} record${g.band.rows === 1 ? '' : 's'})`, first: gi === 0 });
+    if (g.band) lines.push({ kind: 'band', text: `${g.band.label}: ${g.band.value}  (${enUS(g.band.rows)} record${g.band.rows === 1 ? '' : 's'})`, first: gi === 0 });
     for (const r of g.records) {
       n++;
       if (r.title !== undefined) lines.push({ kind: 'title', text: r.title, style: r.titleStyle, n });
@@ -160,9 +160,14 @@ export function rowsLabel(grid: TableGrid, from: number, to: number): string {
   if (from === 0 && to >= grid.lines.length) return '';
   const ns = grid.lines.slice(from, to).flatMap((l) => ('n' in l && l.n ? [l.n] : []));
   const word = grid.form ? 'records' : 'rows';
-  if (!ns.length) return `${word} of ${grid.count.toLocaleString('en-US')}`;
-  return `${word} ${Math.min(...ns).toLocaleString('en-US')}–${Math.max(...ns).toLocaleString('en-US')} of ${grid.count.toLocaleString('en-US')}`;
+  if (!ns.length) return `${word} of ${enUS(grid.count)}`;
+  return `${word} ${enUS(Math.min(...ns))}–${enUS(Math.max(...ns))} of ${enUS(grid.count)}`;
 }
+
+// toLocaleString('en-US') builds a formatter on every call; this runs for every automatic page
+// on each redraw, so one formatter (same locale, no options: the same text) is kept instead.
+let enUSFormat: Intl.NumberFormat | undefined;
+const enUS = (n: number) => (enUSFormat ??= new Intl.NumberFormat('en-US')).format(n);
 
 /** Column widths sharing `total` by the columns' weights (none narrower than `min`). */
 export function gridWidths(grid: TableGrid, total: number, min = 18): number[] {

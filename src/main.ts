@@ -541,12 +541,14 @@ async function refresh(reason: string): Promise<void> {
         done++;
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, sheets.length) }, worker));
+    // the dashboard's zone never shows the panel (its landing, toolbar or Export button covers it):
+    // its sheets aren't read or drawn there; an Export reads what it needs when clicked
+    if (IN_WINDOW) await Promise.all(Array.from({ length: Math.min(4, sheets.length) }, worker));
     if (run !== refreshRun) return; // a newer refresh started meanwhile
 
     renderFilters(filters);
     renderParameters(params.values);
-    renderSheets(sheets, previews);
+    if (IN_WINDOW) renderSheets(sheets, previews);
     builder?.refreshData();
 
     const ms = Math.round(performance.now() - started);
@@ -942,7 +944,7 @@ function exportButtonControl(): ExportButtonControl {
     max: EXPORT_MAX,
     canChoose: () => isAuthoring(),
     async choices() {
-      const { reports } = await listReports();
+      const { reports } = await listReports({ files: false }); // names only
       return reports
         .filter((r) => !r.dashboard || r.dashboard === dashboard?.name)
         .sort((a, b) => a.name.localeCompare(b.name))
@@ -1219,7 +1221,7 @@ function showBuilder(layout: ReportLayout): void {
       log(`Listed filters and parameters saved (template revision ${next.revision}). Save the workbook to keep it`, 'ok');
     },
     save: () => void saveNow(),
-    otherNames: async () => (await listReports()).reports.filter((r) => r.id !== currentReport?.id).map((r) => r.name),
+    otherNames: async () => (await listReports({ files: false })).reports.filter((r) => r.id !== currentReport?.id).map((r) => r.name),
     saveAs: (name) => saveAsCopy(name),
     rename: (name) => renameOpen(name),
     // "Save & close": saved without asking, then the Saved reports page
@@ -1744,11 +1746,14 @@ async function exportReport(format: ReportFormat): Promise<void> {
       return;
     }
     // Re-read filters/parameters at export time so the report states exactly what it contains.
-    const [filters, params] = await Promise.all([readFilters(dashboard), readParameters(dashboard)]);
+    const [filters, params] = await Promise.all([readFilters(dashboard, true), readParameters(dashboard)]);
     // the report builder: every format but CSV puts each visual where it is on its page
     const layout = activeLayout();
     if (layout && format !== 'csv') {
-      const ctx = buildContext(filters, params.values, tableau.extensions.environment.tableauVersion);
+      // the dashboard's Export button: the zone keeps no rows of its own, so the sheets' columns the
+      // report filters are listed against are read now, as the panel's refresh would have read them
+      const columns = !IN_WINDOW && headless && !builder ? await filterColumns(layout) : undefined;
+      const ctx = buildContext(filters, params.values, tableau.extensions.environment.tableauVersion, columns);
       const plan = planPlaced(layout, pdfOptions(), await readPlaced(layout, progress), ctx);
       const rows = plan.pages.reduce((n, p) => n + p.items.reduce((m, it) => m + (it.kind === 'table' && !it.continued ? (it.grid?.count ?? 0) : 0), 0), 0);
       progress.step(`Building the ${label} file (${plan.pages.length} page${plan.pages.length === 1 ? '' : 's'})…`);
@@ -1974,7 +1979,7 @@ async function drawCharts(data: SheetData[], ctx: ReportContext, options: PdfOpt
   log(`Charts: ${drawn.map((d) => `"${d.displayName ?? d.sheet}" ${d.chart!.model!.pointCount.toLocaleString()} points, ${Math.round(d.chart!.svg!.length / 1024)} KB`).join('; ')} (${Math.round(performance.now() - started)} ms)`, 'ok');
 }
 
-function buildContext(filters: AppliedFilter[], params: ParameterValue[], tableauVersion: string): ReportContext {
+function buildContext(filters: AppliedFilter[], params: ParameterValue[], tableauVersion: string, columns = rawPreviews): ReportContext {
   // a report open in the builder has its own title, cover, contents, footer and watermark
   const o = activeLayout() ? currentReport?.options : undefined;
   const own = (v: string | undefined) => (v !== undefined ? v.trim() : undefined);
@@ -2000,19 +2005,19 @@ function buildContext(filters: AppliedFilter[], params: ParameterValue[], tablea
     blockBorders: o?.blockBorders ?? false,
     generatedAt: new Date(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    filters: [...(template ? templateFilters(template, filters) : filters), ...(activeLayout() ? builderFilters() : [])],
+    filters: [...(template ? templateFilters(template, filters) : filters), ...(activeLayout() ? builderFilters(columns) : [])],
     parameters: template ? templateParameters(template, params) : params,
     tableauVersion,
   };
 }
 
-/** The builder's filters as the report lists them, on the sheets they narrow. */
-function builderFilters(): AppliedFilter[] {
+/** The builder's filters as the report lists them, on the sheets they narrow (`columns`: each sheet's rows as last read). */
+function builderFilters(columns: Map<string, SheetData>): AppliedFilter[] {
   const out = new Map<string, AppliedFilter>();
   for (const { block } of activeLayout() ? readingOrder(activeLayout()!) : []) {
     if (block.source.kind !== 'sheet') continue;
     const sheet = block.source.sheet;
-    const raw = rawPreviews.get(sheet);
+    const raw = columns.get(sheet);
     for (const f of raw ? filtersOn(raw, filtersFor(block)) : filtersFor(block)) {
       const text = describeFilter(f);
       const at = text.indexOf(': ');
@@ -2023,6 +2028,28 @@ function builderFilters(): AppliedFilter[] {
     }
   }
   return [...out.values()];
+}
+
+/**
+ * For the Export button's report: each filtered sheet's preview, read as the panel's refresh reads it
+ * (its rows, its row count), for builderFilters. Only for this export: the columns change with the
+ * filters and parameters. A sheet that can't be read has none, and its filters are listed as they are.
+ */
+async function filterColumns(layout: ReportLayout): Promise<Map<string, SheetData>> {
+  const reads = new Map<string, Promise<SheetData | undefined>>(); // a sheet placed twice is read once
+  for (const { block } of readingOrder(layout)) {
+    if (block.source.kind !== 'sheet' || !filtersFor(block).length) continue;
+    const name = block.source.sheet;
+    const sheet = dashboard?.worksheets.find((w) => w.name === name);
+    if (!sheet || reads.has(name)) continue;
+    reads.set(name, readSheetPreview(sheet, wantsChart(sheetSetting(name)) ? CHART_PREVIEW_ROWS : PREVIEW_ROWS).catch(() => undefined));
+  }
+  const out = new Map<string, SheetData>();
+  for (const [name, read] of reads) {
+    const raw = await read;
+    if (raw) out.set(name, raw);
+  }
+  return out;
 }
 
 function pdfOptions(): PdfOptions {
@@ -2060,8 +2087,8 @@ function orderedWorksheets(): Worksheet[] {
   return [...dashboard.worksheets].sort((a, b) => (position.get(a.name) ?? 999) - (position.get(b.name) ?? 999));
 }
 
-async function readInventory(db: Dashboard): Promise<Inventory> {
-  const [filters, params] = await Promise.all([readFilters(db), readParameters(db)]);
+async function readInventory(db: Dashboard, together = false): Promise<Inventory> {
+  const [filters, params] = await Promise.all([readFilters(db, together), readParameters(db)]);
   // The sheet's zone (dashboard object) id keeps its value when the sheet is renamed.
   const zoneIds = new Map(db.objects.filter((o) => o.worksheet).map((o) => [o.worksheet!.name, o.id]));
   const sheets = await Promise.all(
@@ -2103,7 +2130,7 @@ async function loadTemplate(): Promise<void> {
  * Runs on load and before every export (the workbook may have been edited meanwhile).
  */
 async function checkTemplate(when: 'load' | 'export', known?: Inventory): Promise<CompatReport> {
-  const { template: reconciled, report } = reconcile(savedTemplate(), known ?? (await readInventory(dashboard!)));
+  const { template: reconciled, report } = reconcile(savedTemplate(), known ?? (await readInventory(dashboard!, when === 'export')));
   const sheetsChanged = JSON.stringify(reconciled.sheets.map((s) => s.name)) !== JSON.stringify(template?.sheets.map((s) => s.name));
   template = reconciled;
   if (when === 'export' && sheetsChanged) applyTemplateToPanel();

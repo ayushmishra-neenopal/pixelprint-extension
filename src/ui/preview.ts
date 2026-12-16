@@ -14,6 +14,15 @@ import type { ReportThemeId } from '../report/theme';
 import { brandTextColor } from '../report/template';
 
 /**
+ * Chart pictures already drawn, by model and size. The builder keeps a block's model until its data,
+ * settings or filters change (then it makes a new one), so redrawing its pages (zoom, borders, a block
+ * added) draws the same model at the same size again: the same picture.
+ */
+const drawnCharts = new WeakMap<object, Map<string, string>>();
+/** Sizes kept per model (a long session of resizing doesn't pile up pictures). */
+const DRAWN_SIZES = 8;
+
+/**
  * 5c: the sheet's chart in the panel, drawn at the panel's width with the same model as the
  * PDF. The chart library loads on first use.
  */
@@ -54,9 +63,19 @@ export function chartPreview(chart: SheetChart, size: { width?: number; maxHeigh
     .then(({ chartSvg, svgDataUrl }) => {
       // by now the figure is on the page and has a width
       const width = size.width ?? Math.max(280, Math.min(900, figure.clientWidth || 480));
+      const fontSize = size.fontSize ?? 11;
       // panels (5c-5) keep their own height: the preview scrolls
-      const { svg } = chartSvg(m, { width, fontSize: size.fontSize ?? 11, maxHeight: size.maxHeight ?? (m.panels ? undefined : Math.round(m.height * 1.1)) });
-      img.src = svgDataUrl(svg);
+      const maxHeight = size.maxHeight ?? (m.panels ? undefined : Math.round(m.height * 1.1));
+      const key = `${width}|${fontSize}|${maxHeight}`;
+      let made = drawnCharts.get(m);
+      let url = made?.get(key);
+      if (url === undefined) {
+        url = svgDataUrl(chartSvg(m, { width, fontSize, maxHeight }).svg);
+        if (!made) drawnCharts.set(m, (made = new Map()));
+        made.set(key, url);
+        if (made.size > DRAWN_SIZES) made.delete(made.keys().next().value!); // the oldest size goes
+      }
+      img.src = url;
     })
     .catch((err: unknown) => {
       log(`Chart preview failed: ${errorText(err)}`, 'error');
